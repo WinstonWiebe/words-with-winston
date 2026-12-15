@@ -1,0 +1,9 @@
+{
+  // Cloudflare Worker that serves the site in /public as static files.
+  "name": "words-with-winston",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "single-page-application"
+  }
+}

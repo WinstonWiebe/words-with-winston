@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Words With Winston · Study</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bitter:ital,wght@0,500;0,700;0,800;1,500&family=Work+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="study.css">
+</head>
+<body>
+
+<!-- ============ Password gate ============ -->
+<main id="gate" class="gate" hidden>
+  <form id="gateForm" class="gate-card" autocomplete="off">
+    <svg class="seal" width="132" height="132" viewBox="0 0 160 160" aria-hidden="true">
+      <use href="#seal"/>
+    </svg>
+    <h1>Words With Winston</h1>
+    <p class="tagline">Field notes from the Word.</p>
+    <label for="pw" class="eyebrow">Study password</label>
+    <input id="pw" type="password" autocomplete="current-password" required autofocus>
+    <label class="remember"><input id="remember" type="checkbox"> Keep me signed in on this device</label>
+    <button type="submit" class="btn primary">Enter the study</button>
+    <p id="gateMsg" class="gate-msg" role="alert"></p>
+  </form>
+</main>
+
+<!-- ============ App ============ -->
+<div id="app" hidden>
+  <header class="top">
+    <a href="#" class="brand" data-go="home">
+      <svg width="52" height="52" viewBox="0 0 160 160" aria-hidden="true"><use href="#seal"/></svg>
+      <span>
+        <span class="brand-name">Words With Winston</span>
+        <span class="brand-sub">Field notes · Vol. 1</span>
+      </span>
+    </a>
+    <div class="search">
+      <input id="search" type="search" placeholder="Search notes, verses, tags…  ( / )" aria-label="Search notes">
+    </div>
+    <nav class="top-actions">
+      <button class="btn primary" id="newNoteTop">New note</button>
+      <details class="menu">
+        <summary class="btn ghost">More</summary>
+        <div class="menu-pop">
+          <button id="exportBtn">Export all notes</button>
+          <label class="menu-file">Import notes<input id="importFile" type="file" accept="application/json"></label>
+          <button id="addLinkBtn">Add a quick link</button>
+          <button id="lockBtn">Lock the study</button>
+        </div>
+      </details>
+    </nav>
+  </header>
+
+  <!-- Home / landing -->
+  <section id="home" class="view">
+    <div class="hero">
+      <div class="hero-text">
+        <div class="eyebrow" id="greetDate"></div>
+        <h1 id="greeting">Good evening, Winston.</h1>
+        <p class="tagline">Field notes from the Word.</p>
+        <div class="hero-actions">
+          <button class="btn primary" id="continueBtn" hidden>Continue reading</button>
+          <button class="btn outline" id="newNoteHero">Start a new note</button>
+        </div>
+      </div>
+      <aside class="verse-card">
+        <div class="eyebrow light">Today's verse</div>
+        <blockquote id="verseText"></blockquote>
+        <div class="rule"></div>
+        <cite id="verseRef"></cite>
+      </aside>
+    </div>
+
+    <div class="stats" id="stats"></div>
+
+    <div class="section-head">
+      <h2>The shelves</h2>
+      <button class="btn ghost small" id="newShelfBtn">+ New notebook</button>
+    </div>
+    <div class="shelves" id="shelves"></div>
+
+    <div class="two-col">
+      <div>
+        <div class="section-head"><h2>Recently written</h2></div>
+        <ol class="recent" id="recent"></ol>
+      </div>
+      <div>
+        <div class="section-head"><h2>Tags</h2></div>
+        <div class="tagcloud" id="tagcloud"></div>
+        <div class="section-head"><h2>Quick links</h2></div>
+        <ul class="links" id="links"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- Notebook + note view -->
+  <section id="study" class="view study" hidden>
+    <aside class="side">
+      <button class="side-back" data-go="home">← All shelves</button>
+      <div class="side-title" id="sideTitle"></div>
+      <div class="side-kind" id="sideKind"></div>
+      <ol class="side-list" id="sideList"></ol>
+      <button class="btn outline small" id="sideNew">+ Note in this notebook</button>
+      <button class="side-del" id="delShelf">Delete notebook</button>
+    </aside>
+    <article class="page" id="page">
+      <div class="empty" id="emptyPage">
+        <p>Pick a note on the left, or start a new one.</p>
+      </div>
+      <div id="noteWrap" hidden>
+        <div class="note-bar">
+          <div class="seg">
+            <button id="modeRead" class="on">Read</button>
+            <button id="modeEdit">Write</button>
+          </div>
+          <span class="saved" id="saved"></span>
+          <button class="side-del" id="delNote">Delete note</button>
+        </div>
+        <!-- read -->
+        <div id="readView">
+          <h1 id="rTitle"></h1>
+          <div class="chips" id="rTags"></div>
+          <div class="prose" id="rBody"></div>
+        </div>
+        <!-- edit -->
+        <div id="editView" hidden>
+          <input id="eTitle" class="e-title" placeholder="Title — e.g. Romans 3:21–26">
+          <input id="eTags" class="e-tags" placeholder="tags, separated by commas — e.g. romans, justification">
+          <textarea id="eBody" class="e-body" placeholder="Write here…
+
+## A heading
+Plain paragraphs, **bold**, *italic*.
+- a list item
+> Key point — a callout box
+Verse references like Romans 5:1 become links."></textarea>
+          <p class="hint">## heading · **bold** · *italic* · - list · &gt; callout · references like John 3:16 link to the text</p>
+        </div>
+      </div>
+    </article>
+  </section>
+</div>
+
+<!-- New notebook dialog -->
+<dialog id="shelfDlg">
+  <form method="dialog" class="dlg">
+    <h2>New notebook</h2>
+    <label>Name<input id="shelfName" required placeholder="e.g. Galatians, Owen reading, Covenant theology"></label>
+    <label>Kind
+      <select id="shelfKind">
+        <option>Book study</option>
+        <option>Word study</option>
+        <option>Topical</option>
+        <option>Reading notes</option>
+        <option>Sermon notes</option>
+        <option>Research</option>
+      </select>
+    </label>
+    <label>Short description<input id="shelfDesc" placeholder="optional"></label>
+    <div class="dlg-actions">
+      <button value="cancel" class="btn ghost">Cancel</button>
+      <button value="ok" class="btn primary">Create</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Badge from the Field Notes brand -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="seal" viewBox="0 0 160 160">
+    <defs><path id="wwRing" d="M80 80 m-58 0 a58 58 0 1 1 116 0 a58 58 0 1 1 -116 0"/></defs>
+    <circle cx="80" cy="80" r="78" fill="#2F4A3A"/>
+    <circle cx="80" cy="80" r="46" fill="none" stroke="#EFE9DC" stroke-width="1.5"/>
+    <text font-family="Bitter, serif" font-weight="700" font-size="12" letter-spacing="3.2" fill="#EFE9DC"><textPath href="#wwRing" startOffset="0">WORDS WITH WINSTON · EST. 2026 ·</textPath></text>
+    <path d="M80 72 C72 66 62 65 54 66 L54 94 C62 93 72 94 80 100 Z" fill="#EFE9DC"/>
+    <path d="M80 72 C88 66 98 65 106 66 L106 94 C98 93 88 94 80 100 Z" fill="#C9B48F"/>
+    <line x1="80" y1="52" x2="80" y2="66" stroke="#A5532E" stroke-width="3"/>
+    <line x1="74" y1="58" x2="86" y2="58" stroke="#A5532E" stroke-width="3"/>
+  </symbol>
+</svg>
+
+<script src="study.js"></script>
+</body>
+</html>

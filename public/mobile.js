@@ -4,6 +4,7 @@
 import { html, icon, $, $$, api, toast, money, today, thisMonth, addMonths, daysIn, monthName, shortDate, longDate, ordinal, ago, parseDate } from './lib.js';
 import {
   halfCard, billRow, billForm, bindBills, txnForm, txMini, bindCommon, syncNow, catLabel, pct, txState, greeting, TYPE_ICON,
+  goalSpotlight, bindSpotlight, leftLine,
 } from './pages.js';
 
 const desktopNote = (what) => html`<p class="m-note">💻 ${what} on the laptop version.</p>`;
@@ -18,6 +19,7 @@ const home = {
     const half = calc.halfSummary(m, which);
     const other = calc.halfSummary(which === 1 ? m : addMonths(m, 1), which === 1 ? 2 : 1);
     const safe = calc.safeToSpend();
+    const lts = calc.leftToSpend();
     const spent = calc.spendOf(calc.inMonth(m));
     const budgetTotal = data.categories.filter((c) => c.kind === 'expense').reduce((s, c) => s + c.budget, 0);
     const end = daysIn(m);
@@ -30,10 +32,11 @@ const home = {
       ${s.bank_connected ? html`<button class="icon-btn" id="syncNow" aria-label="Sync bank" title="Synced ${s.last_sync_at ? ago(Number(s.last_sync_at)) : 'never'}">${icon('sync', 20)}</button>` : ''}</div>
 
     <section class="m-hero">
-      <div class="eyebrow">Safe to spend</div>
-      <div class="m-big">${money(safe.value, { whole: true })}</div>
-      <div class="m-sub">after ${money(safe.unpaid, { whole: true })} in unpaid bills this half${safe.cushion ? ` and your ${money(safe.cushion, { whole: true })} cushion` : ''}</div>
+      <div class="eyebrow">Left to spend · ${rangeLabel}</div>
+      <div class="m-big ${lts.left < 0 ? 'neg' : ''}">${money(lts.left, { whole: true })}</div>
+      <div class="m-sub">${lts.income ? leftLine(lts) : 'Add your paychecks on the laptop version (Settings) to see this.'}</div>
     </section>
+    <div class="m-goal">${goalSpotlight(ctx)}</div>
 
     <div class="m-tiles">
       <a class="m-tile" href="#/bills"><span class="lbl">Left in bills · ${rangeLabel}</span><b>${half.total && !half.left ? 'All paid ✓' : money(half.left, { whole: true })}</b>
@@ -41,7 +44,7 @@ const home = {
       <a class="m-tile" href="#/bills"><span class="lbl">Next half’s bills</span><b>${money(other.total, { whole: true })}</b><span class="lbl">${other.bills.length} bills${other.income ? ` · ${money(other.income - other.total, { whole: true })} left of pay` : ''}</span></a>
       <a class="m-tile" href="#/budget"><span class="lbl">Spent in ${monthName(m, { month: 'long' })}</span><b>${money(spent, { whole: true })}</b>
         ${budgetTotal ? html`<div class="progress ${spent > budgetTotal ? 'over' : ''}"><span style="width:${pct(spent, budgetTotal)}%"></span></div>` : html`<span class="lbl">no budget set</span>`}</a>
-      <a class="m-tile" href="#/accounts"><span class="lbl">Cash on hand</span><b>${money(calc.cash, { whole: true })}</b><span class="lbl">checking + savings</span></a>
+      <a class="m-tile" href="#/accounts"><span class="lbl">Checking after bills</span><b>${money(safe.value, { whole: true })}</b><span class="lbl">${money(calc.cash, { whole: true })} in checking + savings</span></a>
     </div>
 
     ${calc.uncategorized.length ? html`<a class="nudge" href="#/transactions" data-unc>🏷️ <span><b>${calc.uncategorized.length}</b> to categorize</span><span style="margin-left:auto">›</span></a>` : ''}
@@ -64,6 +67,7 @@ const home = {
   },
   bind(el, ctx) {
     bindCommon(el, ctx);
+    bindSpotlight(el, ctx);
     $('#fab', el).addEventListener('click', () => txnForm(ctx));
     $('#syncNow', el)?.addEventListener('click', (e) => syncNow(e.currentTarget, ctx));
     $('[data-unc]', el)?.addEventListener('click', () => { txState.cat = 'none'; txState.month = ''; });

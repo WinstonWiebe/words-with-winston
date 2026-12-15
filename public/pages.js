@@ -31,6 +31,47 @@ function bindMonthSwitch(el, get, set, rerender) {
 }
 const rerenderPage = (name, ctx) => () => { const el = $('#page'); el.innerHTML = PAGES[name].render(ctx).s; PAGES[name].bind(el, ctx); };
 
+// ---------- goal spotlight & left to spend (Dashboard and phone Home) ----------
+export function goalSpotlight(ctx) {
+  const fg = ctx.calc.featuredGoal();
+  if (!fg) return '';
+  const { goal: g, left, checks, perCheck } = fg;
+  return html`<section class="spotlight">
+    <div class="sp-main">
+      <div class="eyebrow">Goal · due ${longDate(g.target_date).replace(/^\w+, /, '')}</div>
+      <div class="sp-title">${g.icon} ${g.name}</div>
+      <div class="progress sp-bar"><span style="width:${pct(g.saved, g.target)}%"></span></div>
+      <div class="sp-sub"><b>${money(g.saved, { whole: true })}</b> saved of ${money(g.target, { whole: true })} · ${money(left, { whole: true })} to go</div>
+    </div>
+    <div class="sp-side">
+      <div class="sp-per">${money(perCheck, { whole: true })}</div>
+      <div class="sp-sub">to set aside each paycheck<br>${checks} paycheck${checks === 1 ? '' : 's'} left</div>
+      <button class="btn small gold" data-add-goal="${g.id}">${icon('plus', 14)} Add money</button>
+    </div>
+  </section>`;
+}
+export function bindSpotlight(el, ctx) {
+  $$('.spotlight [data-add-goal]', el).forEach((b) => b.addEventListener('click', () => {
+    const g = ctx.data.goals.find((x) => x.id === Number(b.dataset.addGoal));
+    openForm({
+      title: `Add to ${g.name}`,
+      intro: 'Record money you moved to savings for this goal.',
+      fields: [{ name: 'amount', label: 'Amount', type: 'money', required: true, value: dollars(ctx.calc.featuredGoal()?.perCheck) }],
+      submitLabel: 'Add',
+      onSubmit: async (v) => {
+        const n = parseFloat(v.amount.replace(/[$,]/g, ''));
+        if (!(n > 0)) throw new Error('Enter an amount.');
+        await api(`/api/goals/${g.id}`, { method: 'PATCH', body: { add: n } });
+        toast(`Added ${money(n * 100)} to ${g.name} 🎉`);
+        ctx.refresh();
+      },
+    });
+  }));
+}
+export function leftLine(l) {
+  return html`Paycheck ${money(l.income, { whole: true })} − bills ${money(l.bills, { whole: true })}${l.save ? html` − goal ${money(l.save, { whole: true })}` : ''} − spent ${money(l.spent, { whole: true })}`;
+}
+
 // ---------- bills (used on Dashboard and Bills) ----------
 export function halfCard(ctx, month, which, { compact = false } = {}) {
   const { calc } = ctx;
@@ -39,7 +80,11 @@ export function halfCard(ctx, month, which, { compact = false } = {}) {
   const end = daysIn(month);
   const short = monthName(month, { month: 'short' });
   const range = which === 1 ? `${short} 1st – 15th` : `${short} 16th – ${ordinal(end)}`;
-  const leftover = s.income - s.total;
+  // Set aside the spotlight goal's per-paycheck amount for this half and every half until its deadline.
+  const fg = calc.featuredGoal();
+  const start = calc.halfRange(month, which)[0];
+  const save = fg && start >= calc.halfRange(thisMonth(), calc.currentHalf())[0] && start < fg.goal.target_date ? fg.perCheck : 0;
+  const leftover = s.income - s.total - save;
   const list = compact ? s.bills : s.bills;
   return html`
   <section class="card half ${isNow ? 'now' : ''}">
@@ -51,7 +96,7 @@ export function halfCard(ctx, month, which, { compact = false } = {}) {
     <div class="sums"><span>Bills <b>${money(s.total)}</b></span><span>Paid <b>${money(s.paid)}</b></span><span>${s.bills.length} bill${s.bills.length === 1 ? '' : 's'}</span></div>
     <div class="progress ${s.total && s.paid >= s.total ? 'good' : ''}" title="${Math.round(pct(s.paid, s.total))}% paid"><span style="width:${pct(s.paid, s.total)}%"></span></div>
     <div style="height:12px"></div>
-    ${s.income ? html`<div class="plan"><span>Paycheck <b>${money(s.income)}</b> − bills <b>${money(s.total)}</b></span><span>= <b class="${leftover >= 0 ? 'pos' : 'neg'}">${money(leftover)}</b> ${leftover >= 0 ? 'to spend & save' : 'short'}</span></div>` : ''}
+    ${s.income ? html`<div class="plan"><span>Paycheck <b>${money(s.income)}</b> − bills <b>${money(s.total)}</b>${save ? html` − goal <b>${money(save)}</b>` : ''}</span><span>= <b class="${leftover >= 0 ? 'pos' : 'neg'}">${money(leftover)}</b> ${leftover >= 0 ? (save ? 'to spend' : 'to spend & save') : 'short'}</span></div>` : ''}
     ${list.length ? html`<ul class="bills">${list.map((b) => billRow(ctx, b, month))}</ul>`
       : html`<div class="empty">No bills due ${which === 1 ? '1st–15th' : 'after the 15th'} yet.<br><button class="btn small" data-add-bill="${which}">${icon('plus', 14)} Add a bill</button></div>`}
   </section>`;
@@ -167,6 +212,7 @@ const dashboard = {
     const lastSameDay = calc.cumulative(lastM, Math.min(day, daysIn(lastM))).at(-1)?.[1] || 0;
     const diff = spent - lastSameDay;
     const safe = calc.safeToSpend();
+    const lts = calc.leftToSpend();
     const cats = [...calc.byCategory(m).entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
     const recent = calc.counted.slice(0, 8);
     const s = data.settings;
@@ -203,13 +249,15 @@ const dashboard = {
 
     ${calc.uncategorized.length ? html`<div class="nudge">🏷️ <span><b>${calc.uncategorized.length} transaction${calc.uncategorized.length === 1 ? '' : 's'}</b> need a category so the budget stays accurate.</span><button class="btn small" data-go="transactions?unc">Sort them</button></div>` : ''}
 
+    ${goalSpotlight(ctx)}
+
     <div class="halves">${halfCard(ctx, m, 1)}${halfCard(ctx, m, 2)}</div>
 
     <div class="grid g-4 mt">
-      <section class="card stat">
-        <div class="label">Safe to spend <span class="info" title="Checking (available) ${money(safe.checking)} − unpaid bills this half ${money(safe.unpaid)}${safe.cushion ? ' − cushion ' + money(safe.cushion) : ''}">i</span></div>
-        <div class="value" style="color:${safe.value < 0 ? '#b42d2e' : 'var(--navy)'}">${money(safe.value, { whole: true })}</div>
-        <div class="foot">after this half’s unpaid bills</div>
+      <section class="card stat stat-hero">
+        <div class="label">Left to spend · ${shortDate(lts.range[0])}–${Number(lts.range[1].slice(8))} <span class="info" title="${leftLine(lts).s.replace(/<[^>]+>/g, '')}. Everyday spending only: bill payments aren’t counted twice.">i</span></div>
+        <div class="value" style="color:${lts.left < 0 ? '#b42d2e' : 'var(--navy)'}">${money(lts.left, { whole: true })}</div>
+        <div class="foot">${lts.income ? leftLine(lts) : html`<a href="#/settings">Add your paychecks</a> to see this`}</div>
       </section>
       <section class="card stat">
         <div class="label">Spent in ${monthName(m, { month: 'long' })}</div>
@@ -217,9 +265,9 @@ const dashboard = {
         <div class="foot">${lastSameDay || spent ? html`<span class="delta ${diff > 0 ? 'bad' : 'good'}">${diff > 0 ? '▲' : '▼'} ${money(Math.abs(diff), { whole: true })}</span> vs. this point last month` : 'No spending yet'}</div>
       </section>
       <section class="card stat">
-        <div class="label">Cash on hand</div>
-        <div class="value">${money(calc.cash, { whole: true })}</div>
-        <div class="foot">checking + savings</div>
+        <div class="label">Checking after bills <span class="info" title="Checking ${money(safe.checking)} − unpaid bills this half ${money(safe.unpaid)}${safe.cushion ? ' − cushion ' + money(safe.cushion) : ''}">i</span></div>
+        <div class="value" style="color:${safe.value < 0 ? '#b42d2e' : 'inherit'}">${money(safe.value, { whole: true })}</div>
+        <div class="foot">${money(calc.cash, { whole: true })} total in checking + savings</div>
       </section>
       <section class="card stat">
         <div class="label">Net worth</div>
@@ -293,6 +341,7 @@ const dashboard = {
       })),
     });
     bindCommon(el, ctx);
+    bindSpotlight(el, ctx);
     $('#addTxn', el).addEventListener('click', () => txnForm(ctx));
     $('#syncNow', el)?.addEventListener('click', (e) => syncNow(e.currentTarget, ctx));
   },

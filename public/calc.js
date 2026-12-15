@@ -83,6 +83,39 @@ export function makeCalc(data) {
     return { value: checking - unpaid - cushion, checking, unpaid, cushion };
   }
 
+  // ----- per-paycheck plan -----
+  // "Left to spend" for a half = that half's paycheck − its bills − goal savings − everyday spending so far.
+  // Charges that are bill payments are left out of "spending" so they aren't counted twice.
+  const billTxnIds = new Set(data.payments.map((p) => p.txn_id).filter(Boolean));
+  const billMatchers = data.bills.filter((b) => b.active && b.match_text).map((b) => b.match_text.toLowerCase());
+  const isBillTxn = (t) => billTxnIds.has(t.id) || billMatchers.some((m) => t.description.toLowerCase().includes(m));
+  const halfRange = (month, which) => (which === 1 ? [`${month}-01`, `${month}-15`] : [`${month}-16`, `${month}-${String(daysIn(month)).padStart(2, '0')}`]);
+  const halfStart = (month, which) => halfRange(month, which)[0];
+
+  // The goal with the nearest deadline that isn't reached yet gets the spotlight.
+  function featuredGoal() {
+    const open = data.goals.filter((g) => g.target_date && g.saved < g.target).sort((a, b) => a.target_date.localeCompare(b.target_date));
+    const g = open[0];
+    if (!g) return null;
+    // Count paychecks (half-months) from the current half up to the deadline.
+    let m = thisMonth(), which = currentHalf(), checks = 0;
+    while (halfStart(m, which) < g.target_date && checks < 240) {
+      checks++;
+      if (which === 1) which = 2; else { which = 1; m = addMonths(m, 1); }
+    }
+    const left = g.target - g.saved;
+    return { goal: g, left, checks, perCheck: checks ? Math.ceil(left / checks) : left };
+  }
+
+  function leftToSpend(month = thisMonth(), which = currentHalf()) {
+    const s = halfSummary(month, which);
+    const [a, b] = halfRange(month, which);
+    const spent = -counted.filter((t) => t.date >= a && t.date <= b && isSpend(t) && !isBillTxn(t)).reduce((x, t) => x + t.amount, 0);
+    const fg = featuredGoal();
+    const save = fg ? Math.min(fg.perCheck, fg.left) : 0;
+    return { income: s.income, bills: s.total, save, spent, left: s.income - s.total - save - spent, range: [a, b], goal: fg };
+  }
+
   function monthlyTrend(n = 6) {
     const out = [];
     for (let i = n - 1; i >= 0; i--) {
@@ -97,7 +130,7 @@ export function makeCalc(data) {
 
   return {
     catById, kindOf, isSpend, isIncome, inMonth, spendOf, incomeOf, byCategory, cumulative,
-    dueDate, half, payment, billStatus, halfSummary, currentHalf,
+    dueDate, half, payment, billStatus, halfSummary, currentHalf, halfRange, leftToSpend, featuredGoal, isBillTxn,
     cash, checking, debt, invest, netWorth, safeToSpend, monthlyTrend, uncategorized, counted,
   };
 }

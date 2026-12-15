@@ -115,8 +115,8 @@ export async function syncBank(env) {
   if (!accessUrl) return { ok: false, error: 'No bank connection yet.' };
   const tz = await getSetting(db, 'timezone', 'America/Chicago');
   const last = Number(await getSetting(db, 'last_sync_ok_at', 0));
-  // First sync reaches back 90 days; later syncs overlap a week to catch late postings.
-  const startMs = last ? last - 7 * 864e5 : Date.now() - 90 * 864e5;
+  // First sync reaches back 89 days (SimpleFIN's limit is 90); later syncs overlap a week to catch late postings.
+  const startMs = Math.max(last ? last - 7 * 864e5 : 0, Date.now() - 89 * 864e5);
   const now = Date.now();
   let data;
   try {
@@ -178,7 +178,7 @@ export async function syncBank(env) {
 // Mark bills paid when a matching bank charge shows up in the same month.
 export async function matchBills(db) {
   const bills = (await db.prepare(
-    `SELECT id, amount, match_text, category_id FROM bills WHERE active = 1 AND match_text IS NOT NULL AND TRIM(match_text) <> ''`
+    `SELECT id, amount, due_day, match_text, category_id FROM bills WHERE active = 1 AND match_text IS NOT NULL AND TRIM(match_text) <> ''`
   ).all()).results;
   if (!bills.length) return 0;
   const today = new Date();
@@ -195,8 +195,8 @@ export async function matchBills(db) {
         `SELECT id, amount, date FROM transactions
          WHERE amount < 0 AND date LIKE ? AND LOWER(description) LIKE ?
            AND id NOT IN (SELECT txn_id FROM bill_payments WHERE txn_id IS NOT NULL)
-         ORDER BY ABS(ABS(amount) - ?) ASC LIMIT 1`
-      ).bind(`${month}-%`, `%${bill.match_text.toLowerCase().trim()}%`, bill.amount).first();
+         ORDER BY ABS(ABS(amount) - ?) ASC, ABS(CAST(substr(date, 9, 2) AS INTEGER) - ?) ASC LIMIT 1`
+      ).bind(`${month}-%`, `%${bill.match_text.toLowerCase().trim()}%`, bill.amount, bill.due_day).first();
       if (!txn) continue;
       await db.prepare(
         `INSERT OR IGNORE INTO bill_payments (bill_id, month, amount, paid_on, txn_id) VALUES (?, ?, ?, ?, ?)`

@@ -14,6 +14,7 @@ const NAV = [
   ['bills', 'Bills', 'cal'],
   ['budget', 'Budget', 'pie'],
   ['goals', 'Goals', 'goal'],
+  ['business', 'Business', 'paw'],
   ['accounts', 'Accounts', 'bank'],
   ['settings', 'Settings', 'gear'],
 ];
@@ -119,7 +120,7 @@ function shell() {
 function renderPage() {
   const set = isMobile() ? { ...PAGES, ...MOBILE } : PAGES;
   const page = set[state.page] ? state.page : 'dashboard';
-  const active = isMobile() && ['budget', 'accounts', 'settings'].includes(page) ? 'more' : page;
+  const active = isMobile() && ['budget', 'accounts', 'settings', 'business'].includes(page) ? 'more' : page;
   $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === active));
   document.body.classList.toggle('is-mobile', isMobile());
   const el = $('#page');

@@ -8,7 +8,8 @@ export function makeCalc(data) {
   const isSpend = (t) => kindOf(t) === 'expense';
   const isIncome = (t) => kindOf(t) === 'income';
   const visibleAccounts = new Set(data.accounts.filter((a) => !a.hidden).map((a) => a.id));
-  const counted = data.transactions.filter((t) => t.account_id === null || visibleAccounts.has(t.account_id));
+  // Household numbers leave out Golden Doodle business transactions; those live on the Business page.
+  const counted = data.transactions.filter((t) => !t.business && (t.account_id === null || visibleAccounts.has(t.account_id)));
 
   const inMonth = (month) => counted.filter((t) => t.date.startsWith(month));
   const spendOf = (txns) => -txns.filter(isSpend).reduce((s, t) => s + t.amount, 0);
@@ -63,7 +64,7 @@ export function makeCalc(data) {
   const currentHalf = () => (Number(today().slice(8, 10)) <= 15 ? 1 : 2);
 
   // ----- balances -----
-  const acct = data.accounts.filter((a) => !a.hidden);
+  const acct = data.accounts.filter((a) => !a.hidden && !a.business);
   const sumType = (types) => acct.filter((a) => types.includes(a.type)).reduce((s, a) => s + a.balance, 0);
   const cash = sumType(['checking', 'savings', 'cash']);
   const checking = acct.filter((a) => a.type === 'checking' || a.type === 'cash').reduce((s, a) => s + (a.available ?? a.balance), 0);
@@ -116,6 +117,18 @@ export function makeCalc(data) {
     return { income: s.income, bills: s.total, save, spent, left: s.income - s.total - save - spent, range: [a, b], goal: fg };
   }
 
+  // ----- Golden Doodle of the Ozarks -----
+  // period: 'YYYY' or 'YYYY-MM'. Transfers (e.g. moving money to savings) are not income or expenses.
+  function business(period) {
+    const txns = data.transactions.filter((t) => t.business && t.date.startsWith(period));
+    const real = txns.filter((t) => catById.get(t.category_id)?.kind !== 'transfer');
+    const income = real.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
+    const expenses = -real.filter((t) => t.amount < 0).reduce((s, t) => s + t.amount, 0);
+    const byCat = new Map();
+    for (const t of real) if (t.amount < 0) byCat.set(t.category_id ?? 0, (byCat.get(t.category_id ?? 0) || 0) - t.amount);
+    return { txns, income, expenses, profit: income - expenses, byCat };
+  }
+
   function monthlyTrend(n = 6) {
     const out = [];
     for (let i = n - 1; i >= 0; i--) {
@@ -131,6 +144,6 @@ export function makeCalc(data) {
   return {
     catById, kindOf, isSpend, isIncome, inMonth, spendOf, incomeOf, byCategory, cumulative,
     dueDate, half, payment, billStatus, halfSummary, currentHalf, halfRange, leftToSpend, featuredGoal, isBillTxn,
-    cash, checking, debt, invest, netWorth, safeToSpend, monthlyTrend, uncategorized, counted,
+    business, cash, checking, debt, invest, netWorth, safeToSpend, monthlyTrend, uncategorized, counted,
   };
 }

@@ -446,3 +446,21 @@ body.is-mobile .bill .bname { white-space: normal; }
 .m-goal .sp-side .btn { margin: 0; }
 .m-goal .sp-per { font-size: 26px; }
 @media (max-width: 860px) { .spotlight { grid-template-columns: 1fr; } .sp-side { text-align: left; border-left: 0; padding-left: 0; } }
+
+/* Golden Doodle of the Ozarks */
+.pill.biz { background: var(--brass-soft); color: #7a5a17; }
+.biz-hero {
+  display: flex; align-items: center; gap: 18px; flex-wrap: wrap; padding: 22px 24px; margin-bottom: 18px; border-radius: var(--radius);
+  background: linear-gradient(135deg, #f6e7c4, #e9cd8f); border: 1px solid #dcbc78; color: #4a3610;
+}
+.biz-hero h1 { font-family: var(--serif); font-size: 30px; color: #3d2c0b; line-height: 1.1; }
+.biz-hero .eyebrow { color: #8a6720; }
+.biz-hero .sub { color: #6b5320; margin-top: 2px; }
+.biz-hero .actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+.biz-hero select { width: auto; }
+.biz-mark { width: 58px; height: 58px; border-radius: 50%; background: var(--navy); display: grid; place-items: center; font-size: 28px; box-shadow: 0 0 0 3px var(--brass-2); }
+.m-biz { padding: 16px; gap: 12px; }
+.m-biz h1 { font-size: 22px; }
+.m-biz .biz-mark { width: 46px; height: 46px; font-size: 22px; }
+.checklist { margin: 0; padding-left: 18px; font-size: 14px; color: var(--ink-2); display: grid; gap: 8px; }
+.biz-mark { color: var(--brass-2); }

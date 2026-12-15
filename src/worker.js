@@ -1,7 +1,7 @@
 // Household budget API. Static pages in /public are served by Cloudflare;
 // every /api/* request comes here first.
 
-import { SCHEMA, SEED, SCHEMA_VERSION } from './schema.js';
+import { SCHEMA, SEED, SCHEMA_VERSION, MIGRATIONS } from './schema.js';
 import {
   hashPassword, safeEqual, passwordProblem, createSession, sessionCookie, currentUser,
   readCookie, sha256, randomToken, isLocked, recordFailure, clearFailures,
@@ -9,7 +9,7 @@ import {
 import { claimSetupToken, syncBank, getSetting, setSetting, makeCategorizer, matchBills, normalize } from './bank.js';
 
 const MAX_USERS = 4;
-const PUBLIC_SETTINGS = ['household_name', 'income_first', 'income_second', 'cushion', 'timezone', 'last_sync_at', 'last_sync_error', 'start_day'];
+const PUBLIC_SETTINGS = ['business_name', 'household_name', 'income_first', 'income_second', 'cushion', 'timezone', 'last_sync_at', 'last_sync_error', 'start_day'];
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -39,12 +39,18 @@ async function ensureSchema(db) {
     const row = await db.prepare(`SELECT value FROM settings WHERE key = 'schema_version'`).first();
     version = row ? Number(row.value) : 0;
   } catch { version = 0; }
-  if (version < SCHEMA_VERSION) {
+  if (version < 1) {
     const stmts = SCHEMA.split(/;\s*\n/).map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s));
     await db.batch(stmts);
     const cats = await db.prepare('SELECT COUNT(*) AS n FROM categories').first();
     if (!cats.n) await db.prepare(SEED.trim().replace(/;$/, '')).run();
-    await setSetting(db, 'schema_version', SCHEMA_VERSION);
+    version = 1;
+    await setSetting(db, 'schema_version', 1);
+  }
+  for (let v = version + 1; v <= SCHEMA_VERSION; v++) {
+    // A batch is atomic, so a failed upgrade leaves the database as it was.
+    await db.batch([...MIGRATIONS[v].map((sql) => db.prepare(sql)),
+      db.prepare(`INSERT INTO settings (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(String(v))]);
   }
   schemaReady = true;
 }
@@ -227,7 +233,7 @@ route('GET', '/api/data', async ({ db, user, url }) => {
 });
 
 route('PATCH', '/api/settings', async ({ db, body }) => {
-  for (const key of ['household_name', 'timezone']) if (key in body) await setSetting(db, key, str(body[key], 80) || null);
+  for (const key of ['household_name', 'business_name', 'timezone']) if (key in body) await setSetting(db, key, str(body[key], 80) || null);
   for (const key of ['income_first', 'income_second', 'cushion']) if (key in body) await setSetting(db, key, cents(body[key]) ?? null);
   return json({ ok: true });
 });
@@ -237,8 +243,8 @@ const ACCOUNT_TYPES = ['checking', 'savings', 'credit', 'loan', 'investment', 'c
 route('POST', '/api/accounts', async ({ db, body }) => {
   const name = str(body.name, 80) || bad('Name the account.');
   const type = ACCOUNT_TYPES.includes(body.type) ? body.type : 'checking';
-  const res = await db.prepare(`INSERT INTO accounts (source, name, org, type, balance, owner, updated_at) VALUES ('manual', ?, ?, ?, ?, ?, ?)`)
-    .bind(name, str(body.org, 80), type, cents(body.balance) ?? 0, str(body.owner, 20) || 'joint', Date.now()).run();
+  const res = await db.prepare(`INSERT INTO accounts (source, name, org, type, balance, owner, updated_at, business) VALUES ('manual', ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(name, str(body.org, 80), type, cents(body.balance) ?? 0, str(body.owner, 20) || 'joint', Date.now(), body.business ? 1 : 0).run();
   return json({ id: res.meta.last_row_id });
 });
 route('PATCH', '/api/accounts/:id', async ({ db, params, body }) => {
@@ -246,9 +252,12 @@ route('PATCH', '/api/accounts/:id', async ({ db, params, body }) => {
   if (!a) throw new HttpError(404, 'Account not found.');
   const type = ACCOUNT_TYPES.includes(body.type) ? body.type : a.type;
   const balance = a.source === 'manual' && 'balance' in body ? cents(body.balance) : a.balance;
-  await db.prepare('UPDATE accounts SET name = ?, type = ?, owner = ?, hidden = ?, balance = ?, updated_at = ? WHERE id = ?')
+  const business = 'business' in body ? (body.business ? 1 : 0) : a.business;
+  await db.prepare('UPDATE accounts SET name = ?, type = ?, owner = ?, hidden = ?, balance = ?, updated_at = ?, business = ? WHERE id = ?')
     .bind(str(body.name, 80) || a.name, type, str(body.owner, 20) || a.owner, body.hidden ? 1 : 0, balance,
-      a.source === 'manual' && 'balance' in body ? Date.now() : a.updated_at, a.id).run();
+      a.source === 'manual' && 'balance' in body ? Date.now() : a.updated_at, business, a.id).run();
+  // Marking an account as the business account moves its transactions over too.
+  if (business !== a.business) await db.prepare('UPDATE transactions SET business = ? WHERE account_id = ?').bind(business, a.id).run();
   return json({ ok: true });
 });
 route('DELETE', '/api/accounts/:id', async ({ db, params }) => {
@@ -263,16 +272,18 @@ route('DELETE', '/api/accounts/:id', async ({ db, params }) => {
 route('POST', '/api/categories', async ({ db, body }) => {
   const name = str(body.name, 40) || bad('Name the category.');
   const kind = ['expense', 'income', 'transfer'].includes(body.kind) ? body.kind : 'expense';
-  const res = await db.prepare('INSERT INTO categories (name, icon, kind, budget, sort) VALUES (?, ?, ?, ?, 50)')
-    .bind(name, str(body.icon, 8) || '•', kind, cents(body.budget) ?? 0).run();
+  const scope = body.scope === 'business' ? 'business' : 'household';
+  const res = await db.prepare('INSERT INTO categories (name, icon, kind, budget, sort, scope) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(name, str(body.icon, 8) || '•', kind, cents(body.budget) ?? 0, scope === 'business' ? 350 : 50, scope).run();
   return json({ id: res.meta.last_row_id });
 });
 route('PATCH', '/api/categories/:id', async ({ db, params, body }) => {
   const c = await db.prepare('SELECT * FROM categories WHERE id = ?').bind(params.id).first();
   if (!c) throw new HttpError(404, 'Category not found.');
   const kind = ['expense', 'income', 'transfer'].includes(body.kind) ? body.kind : c.kind;
-  await db.prepare('UPDATE categories SET name = ?, icon = ?, kind = ?, budget = ? WHERE id = ?')
-    .bind(str(body.name, 40) || c.name, str(body.icon, 8) || c.icon, kind, 'budget' in body ? cents(body.budget) ?? 0 : c.budget, c.id).run();
+  const scope = body.scope === 'business' || body.scope === 'household' ? body.scope : c.scope;
+  await db.prepare('UPDATE categories SET name = ?, icon = ?, kind = ?, budget = ?, scope = ? WHERE id = ?')
+    .bind(str(body.name, 40) || c.name, str(body.icon, 8) || c.icon, kind, 'budget' in body ? cents(body.budget) ?? 0 : c.budget, scope, c.id).run();
   return json({ ok: true });
 });
 route('DELETE', '/api/categories/:id', async ({ db, params }) => {
@@ -282,10 +293,11 @@ route('DELETE', '/api/categories/:id', async ({ db, params }) => {
 route('POST', '/api/rules', async ({ db, body }) => {
   const match = str(body.match_text, 80) || bad('Enter the text to match.');
   const cat = int(body.category_id) || bad('Pick a category.');
-  await db.prepare('INSERT INTO rules (match_text, category_id) VALUES (?, ?)').bind(match, cat).run();
+  const business = body.business || (await db.prepare(`SELECT scope FROM categories WHERE id = ?`).bind(cat).first())?.scope === 'business' ? 1 : 0;
+  await db.prepare('INSERT INTO rules (match_text, category_id, business) VALUES (?, ?, ?)').bind(match, cat, business).run();
   // Apply to existing transactions that are uncategorized.
-  const r = await db.prepare(`UPDATE transactions SET category_id = ? WHERE category_id IS NULL AND LOWER(description) LIKE ?`)
-    .bind(cat, `%${match.toLowerCase()}%`).run();
+  const r = await db.prepare(`UPDATE transactions SET category_id = ?, business = MAX(business, ?) WHERE category_id IS NULL AND LOWER(description) LIKE ?`)
+    .bind(cat, business, `%${match.toLowerCase()}%`).run();
   return json({ ok: true, updated: r.meta.changes });
 });
 route('DELETE', '/api/rules/:id', async ({ db, params }) => {
@@ -294,15 +306,18 @@ route('DELETE', '/api/rules/:id', async ({ db, params }) => {
 });
 
 // ---------- transactions ----------
+const catScope = async (db, id) => (id ? (await db.prepare('SELECT scope FROM categories WHERE id = ?').bind(id).first())?.scope : null);
+
 route('POST', '/api/transactions', async ({ db, user, body }) => {
   if (!isDate(body.date)) bad('Pick a date.');
   const amount = cents(body.amount);
   if (amount === null || amount === 0) bad('Enter an amount.');
   const description = str(body.description, 200) || bad('Add a description.');
+  const business = body.business || (await catScope(db, int(body.category_id))) === 'business' ? 1 : 0;
   const res = await db.prepare(
-    `INSERT INTO transactions (account_id, date, amount, description, category_id, notes, source, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'manual', ?, ?)`
-  ).bind(int(body.account_id), body.date, amount, description, int(body.category_id), str(body.notes, 500), user.id, Date.now()).run();
+    `INSERT INTO transactions (account_id, date, amount, description, category_id, notes, source, created_by, created_at, business)
+     VALUES (?, ?, ?, ?, ?, ?, 'manual', ?, ?, ?)`
+  ).bind(int(body.account_id), body.date, amount, description, int(body.category_id), str(body.notes, 500), user.id, Date.now(), business).run();
   return json({ id: res.meta.last_row_id });
 });
 
@@ -311,8 +326,11 @@ route('PATCH', '/api/transactions/:id', async ({ db, params, body }) => {
   if (!t) throw new HttpError(404, 'Transaction not found.');
   const editable = t.source !== 'simplefin';
   const category = 'category_id' in body ? int(body.category_id) : t.category_id;
-  await db.prepare('UPDATE transactions SET category_id = ?, notes = ?, description = ?, amount = ?, date = ? WHERE id = ?').bind(
-    category,
+  // Business if you say so, or if you picked a business category.
+  let business = 'business' in body ? (body.business ? 1 : 0) : t.business;
+  if (category !== t.category_id && (await catScope(db, category)) === 'business') business = 1;
+  await db.prepare('UPDATE transactions SET category_id = ?, business = ?, notes = ?, description = ?, amount = ?, date = ? WHERE id = ?').bind(
+    category, business,
     'notes' in body ? str(body.notes, 500) : t.notes,
     'description' in body ? str(body.description, 200) || t.description : t.description,
     editable && 'amount' in body ? cents(body.amount) ?? t.amount : t.amount,
@@ -327,11 +345,11 @@ route('PATCH', '/api/transactions/:id', async ({ db, params, body }) => {
     const ids = all.filter((x) => normalize(x.description) === key).map((x) => x.id);
     for (let i = 0; i < ids.length; i += 90) {
       const chunk = ids.slice(i, i + 90);
-      const r = await db.prepare(`UPDATE transactions SET category_id = ? WHERE id IN (${chunk.map(() => '?').join(',')})`).bind(category, ...chunk).run();
+      const r = await db.prepare(`UPDATE transactions SET category_id = ?, business = ? WHERE id IN (${chunk.map(() => '?').join(',')})`).bind(category, business, ...chunk).run();
       updated += r.meta.changes;
     }
     if (key.length >= 3 && !(await db.prepare('SELECT 1 FROM rules WHERE LOWER(match_text) = ?').bind(key).first())) {
-      await db.prepare('INSERT INTO rules (match_text, category_id) VALUES (?, ?)').bind(key, category).run();
+      await db.prepare('INSERT INTO rules (match_text, category_id, business) VALUES (?, ?, ?)').bind(key, category, business).run();
     }
   }
   return json({ ok: true, updated });
@@ -349,7 +367,8 @@ route('DELETE', '/api/transactions/:id', async ({ db, params }) => {
 route('POST', '/api/transactions/import', async ({ db, user, body }) => {
   const rows = Array.isArray(body.rows) ? body.rows.slice(0, 5000) : bad('No rows to import.');
   const accountId = int(body.account_id) || bad('Pick which account this file is from.');
-  if (!(await db.prepare('SELECT 1 FROM accounts WHERE id = ?').bind(accountId).first())) bad('Account not found.');
+  const acct = await db.prepare('SELECT business FROM accounts WHERE id = ?').bind(accountId).first();
+  if (!acct) bad('Account not found.');
   const categorize = await makeCategorizer(db);
   const seen = new Map();
   const stmts = [];
@@ -363,9 +382,10 @@ route('POST', '/api/transactions/import', async ({ db, user, body }) => {
     seen.set(base, n);
     const extId = 'csv:' + (await sha256(`${base}|${n}`)).slice(0, 24);
     stmts.push(db.prepare(
-      `INSERT OR IGNORE INTO transactions (account_id, ext_id, date, amount, description, category_id, source, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'csv', ?, ?)`
-    ).bind(accountId, extId, r.date, amount, description, categorize(description, amount), user.id, Date.now()));
+      `INSERT OR IGNORE INTO transactions (account_id, ext_id, date, amount, description, category_id, source, created_by, created_at, business)
+       VALUES (?, ?, ?, ?, ?, ?, 'csv', ?, ?, ?)`
+    ).bind(accountId, extId, r.date, amount, description, categorize(description, amount), user.id, Date.now(),
+      acct.business || categorize.isBusiness(description, categorize(description, amount)) ? 1 : 0));
   }
   let added = 0;
   for (let i = 0; i < stmts.length; i += 50) {

@@ -1,7 +1,7 @@
 // Database schema. Applied automatically on the first request (see ensureSchema in worker.js).
 // All money is stored in integer cents; negative transaction amounts are money out.
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const SCHEMA = `CREATE TABLE IF NOT EXISTS users (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -138,3 +138,26 @@ export const SEED = `INSERT INTO categories (name, icon, kind, budget, sort) VAL
   ('Other income',   '➕', 'income',  0, 101),
   ('Transfer',       '🔄', 'transfer',0, 200);
 `;
+
+// Upgrades for databases created by an earlier version. Key = the version it brings the database to.
+export const MIGRATIONS = {
+  2: [
+    // Golden Doodle of the Ozarks: business transactions, categories, rules and accounts.
+    `ALTER TABLE transactions ADD COLUMN business INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE categories ADD COLUMN scope TEXT NOT NULL DEFAULT 'household'`,
+    `ALTER TABLE rules ADD COLUMN business INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE accounts ADD COLUMN business INTEGER NOT NULL DEFAULT 0`,
+    `INSERT INTO categories (name, icon, kind, budget, sort, scope) VALUES
+      ('Puppy sales', '🐶', 'income', 0, 300, 'business'),
+      ('Deposits received', '🤝', 'income', 0, 301, 'business'),
+      ('Dog food & supplies', '🦴', 'expense', 0, 310, 'business'),
+      ('Vet & health testing', '🩺', 'expense', 0, 311, 'business'),
+      ('Breeding & stud fees', '🐾', 'expense', 0, 312, 'business'),
+      ('Marketing & website', '📣', 'expense', 0, 313, 'business'),
+      ('Licenses & fees', '📜', 'expense', 0, 314, 'business'),
+      ('Equipment & kennels', '🏠', 'expense', 0, 315, 'business'),
+      ('Mileage & travel', '🚗', 'expense', 0, 316, 'business'),
+      ('Other business', '📦', 'expense', 0, 317, 'business')`,
+    `INSERT OR IGNORE INTO settings (key, value) VALUES ('business_name', 'Golden Doodle of the Ozarks')`,
+  ],
+};

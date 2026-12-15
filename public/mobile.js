@@ -4,7 +4,7 @@
 import { html, icon, $, $$, api, toast, money, today, thisMonth, addMonths, daysIn, monthName, shortDate, longDate, ordinal, ago, parseDate } from './lib.js';
 import {
   halfCard, billRow, billForm, bindBills, txnForm, txMini, bindCommon, syncNow, catLabel, pct, txState, greeting, TYPE_ICON,
-  goalSpotlight, bindSpotlight, leftLine,
+  goalSpotlight, bindSpotlight, leftLine, bizName, bizCsv,
 } from './pages.js';
 
 const desktopNote = (what) => html`<p class="m-note">💻 ${what} on the laptop version.</p>`;
@@ -181,6 +181,7 @@ const more = {
     return html`
     <div class="m-greet"><h1>More</h1></div>
     <section class="card m-card m-tight"><ul class="m-links">
+      <li><a href="#/business">🐾 ${bizName(data)}<span>›</span></a></li>
       <li><a href="#/goals">🎯 Savings goals<span>›</span></a></li>
       <li><a href="#/budget">🥧 Budget<span>›</span></a></li>
       <li><a href="#/accounts">🏦 Accounts<span>›</span></a></li>
@@ -227,5 +228,30 @@ const more = {
   },
 };
 
-export const MOBILE = { dashboard: home, bills, transactions: activity, budget, accounts, more, settings: more };
+
+// ---------- Business (Golden Doodle of the Ozarks) ----------
+const business = {
+  render(ctx) {
+    const { data, calc } = ctx;
+    const y = today().slice(0, 4), m = thisMonth();
+    const yr = calc.business(y), mo = calc.business(m);
+    return html`
+    <section class="biz-hero m-biz"><div class="biz-mark">${icon('paw', 28)}</div><div><div class="eyebrow">Family business</div><h1>${bizName(data)}</h1></div></section>
+    <div class="m-tiles">
+      <div class="m-tile"><span class="lbl">Profit · ${y}</span><b style="color:${yr.profit < 0 ? '#b42d2e' : 'var(--navy)'}">${money(yr.profit, { whole: true })}</b><span class="lbl">${money(yr.income, { whole: true })} in · ${money(yr.expenses, { whole: true })} out</span></div>
+      <div class="m-tile"><span class="lbl">${monthName(m, { month: 'long' })}</span><b>${money(mo.profit, { whole: true })}</b><span class="lbl">${money(mo.income, { whole: true })} in · ${money(mo.expenses, { whole: true })} out</span></div>
+    </div>
+    <button class="btn gold block" id="bizAdd">${icon('plus', 16)} Add business transaction</button>
+    <section class="card m-card"><div class="card-head"><h2>Recent business</h2></div>
+      ${yr.txns.length ? html`<ul class="tx-mini">${yr.txns.slice(0, 15).map((t) => txMini(ctx, t))}</ul>` : html`<div class="empty">Nothing yet. Open any transaction and check <b>🐾 business</b> to move it here.</div>`}
+    </section>
+    ${desktopNote('Category breakdowns and the tax CSV export are')}`;
+  },
+  bind(el, ctx) {
+    $('#bizAdd', el).addEventListener('click', () => txnForm(ctx, null, true));
+    bindCommon(el, ctx);
+  },
+};
+
+export const MOBILE = { dashboard: home, bills, transactions: activity, budget, accounts, business, more, settings: more };
 export const MOBILE_NAV = [['dashboard', 'Home', 'home'], ['bills', 'Bills', 'cal'], ['transactions', 'Activity', 'list'], ['goals', 'Goals', 'goal'], ['more', 'More', 'gear']];

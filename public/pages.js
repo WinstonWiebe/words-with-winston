@@ -10,11 +10,17 @@ const BLUE = '#257de0', ORANGE = '#f47230', GRAY = '#9aa1ab';
 // ---------- shared bits ----------
 export const greeting = () => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; };
 export const catLabel = (c) => (c ? `${c.icon} ${c.name}` : 'Uncategorized');
+export const bizName = (data) => data.settings.business_name || 'Golden Doodle of the Ozarks';
+const isBizCat = (c) => c.scope === 'business';
 export const catOptions = (data, selected, { blank = 'Uncategorized' } = {}) => {
   const groups = [['expense', 'Spending'], ['income', 'Income'], ['transfer', 'Not spending']];
-  return html`<option value="">${blank}</option>${groups.map(([k, label]) => html`<optgroup label="${label}">${data.categories.filter((c) => c.kind === k).map((c) => html`<option value="${c.id}" ${c.id === selected ? raw('selected') : ''}>${c.icon} ${c.name}</option>`)}</optgroup>`)}`;
+  const opt = (c) => html`<option value="${c.id}" ${c.id === selected ? raw('selected') : ''}>${c.icon} ${c.name}</option>`;
+  return html`<option value="">${blank}</option>${groups.map(([k, label]) => html`<optgroup label="${label}">${data.categories.filter((c) => c.kind === k && !isBizCat(c)).map(opt)}</optgroup>`)}
+    <optgroup label="🐾 ${bizName(data)}">${data.categories.filter(isBizCat).map(opt)}</optgroup>`;
 };
-const catSelectOptions = (data) => [['', 'Uncategorized'], ...data.categories.map((c) => [c.id, `${c.icon} ${c.name}`])];
+const catSelectOptions = (data) => [['', 'Uncategorized'], ...data.categories.filter((c) => !isBizCat(c)).map((c) => [c.id, `${c.icon} ${c.name}`]),
+  ...data.categories.filter(isBizCat).map((c) => [c.id, `🐾 ${c.icon} ${c.name}`])];
+export const bizBadge = (t) => (t.business ? html`<span class="pill biz">🐾 Business</span>` : '');
 export const accountName = (data, id) => data.accounts.find((a) => a.id === id)?.name || '';
 export const normalize = (s) => String(s).toLowerCase().replace(/[#*]?\d[\d\-/.]{2,}/g, '').replace(/\s+/g, ' ').trim();
 export const pct = (a, b) => (b > 0 ? Math.min(100, Math.max(0, (a / b) * 100)) : 0);
@@ -165,13 +171,13 @@ export function bindBills(el, ctx) {
 }
 
 // ---------- transaction editing ----------
-export function txnForm(ctx, t) {
+export function txnForm(ctx, t, presetBusiness = false) {
   const { data, refresh } = ctx;
   const isBank = t && t.source === 'simplefin';
   const similar = t ? data.transactions.filter((x) => x.id !== t.id && normalize(x.description) === normalize(t.description)).length : 0;
   const accts = [['', '— No account —'], ...data.accounts.map((a) => [a.id, a.name])];
   openForm({
-    title: t ? 'Transaction' : 'Add transaction',
+    title: t ? 'Transaction' : presetBusiness ? 'Add business transaction' : 'Add transaction',
     intro: isBank ? `From ${accountName(data, t.account_id) || 'your bank'}${t.pending ? ' · pending' : ''}. Amount and date come from the bank.` : null,
     fields: [
       { name: 'description', label: 'Description', value: t?.description, required: true },
@@ -181,6 +187,7 @@ export function txnForm(ctx, t) {
         ...(t ? [] : [{ name: 'account_id', label: 'Account', type: 'select', value: data.accounts.find((a) => a.type === 'checking')?.id ?? '', options: accts }]),
       ]),
       { name: 'category_id', label: 'Category', type: 'select', value: t?.category_id ?? '', options: catSelectOptions(data) },
+      { name: 'business', label: `🐾 This is a ${bizName(data)} business transaction`, type: 'checkbox', value: t ? t.business : presetBusiness, hint: 'Business transactions are left out of household spending and budgets, and show on the Business page.' },
       { name: 'notes', label: 'Notes', type: 'textarea', value: t?.notes, placeholder: 'What was this for?' },
       ...(t && similar ? [{ name: 'applyToSimilar', label: `Also use this category for ${similar} other “${t.description.slice(0, 40)}” transaction${similar === 1 ? '' : 's'}, and future ones`, type: 'checkbox', value: false }] : []),
     ],
@@ -359,7 +366,7 @@ export function catBar(cat, spent) {
 export function txMini(ctx, t) {
   const c = ctx.calc.catById.get(t.category_id);
   return html`<li data-txn="${t.id}"><span class="ico">${c?.icon || '❔'}</span>
-    <span class="t"><b>${t.description}</b><small>${shortDate(t.date)} · ${c ? c.name : html`<span style="color:var(--brass)">Needs category</span>`}${t.pending ? ' · pending' : ''}</small></span>
+    <span class="t"><b>${t.description}</b><small>${t.business ? '🐾 ' : ''}${shortDate(t.date)} · ${c ? c.name : html`<span style="color:var(--brass)">Needs category</span>`}${t.pending ? ' · pending' : ''}</small></span>
     <span class="a ${t.amount > 0 ? 'in' : ''}">${money(t.amount, { sign: true })}</span></li>`;
 }
 export function bindCommon(el, ctx) {
@@ -388,7 +395,7 @@ export async function syncNow(btn, ctx) {
 }
 
 // ---------- TRANSACTIONS ----------
-export const txState = { q: '', month: '', cat: '', acct: '', limit: 200 };
+export const txState = { q: '', month: '', cat: '', acct: '', scope: '', limit: 200 };
 const transactions = {
   render(ctx) {
     const { data, calc } = ctx;
@@ -400,6 +407,7 @@ const transactions = {
       (!txState.month || t.date.startsWith(txState.month)) &&
       (!txState.cat || (txState.cat === 'none' ? t.category_id === null : String(t.category_id) === txState.cat)) &&
       (!txState.acct || String(t.account_id) === txState.acct) &&
+      (!txState.scope || (txState.scope === 'business' ? t.business : !t.business)) &&
       (!q || t.description.toLowerCase().includes(q) || (t.notes || '').toLowerCase().includes(q) || String(Math.abs(t.amount) / 100).includes(q)));
     const out = -list.filter((t) => calc.isSpend(t)).reduce((s, t) => s + t.amount, 0);
     const inc = list.filter((t) => calc.isIncome(t)).reduce((s, t) => s + t.amount, 0);
@@ -418,6 +426,7 @@ const transactions = {
         <input type="search" id="q" placeholder="Search description, notes, amount…" value="${txState.q}">
         <select id="fMonth"><option value="">All months</option>${months.map((m) => html`<option value="${m}" ${m === txState.month ? raw('selected') : ''}>${monthName(m)}</option>`)}</select>
         <select id="fCat"><option value="">All categories</option><option value="none" ${txState.cat === 'none' ? raw('selected') : ''}>❔ Needs a category</option>${data.categories.map((c) => html`<option value="${c.id}" ${String(c.id) === txState.cat ? raw('selected') : ''}>${c.icon} ${c.name}</option>`)}</select>
+        <select id="fScope"><option value="">Household + business</option><option value="household" ${txState.scope === 'household' ? raw('selected') : ''}>🏡 Household only</option><option value="business" ${txState.scope === 'business' ? raw('selected') : ''}>🐾 Business only</option></select>
         ${data.accounts.length > 1 ? html`<select id="fAcct"><option value="">All accounts</option>${data.accounts.map((a) => html`<option value="${a.id}" ${String(a.id) === txState.acct ? raw('selected') : ''}>${a.name}</option>`)}</select>` : ''}
       </div>
       ${shown.length ? html`<div class="table-wrap"><table class="tx">
@@ -427,7 +436,7 @@ const transactions = {
           lastDate = t.date;
           return html`${head}<tr class="row" data-txn="${t.id}">
             <td class="date">${shortDate(t.date)}</td>
-            <td class="desc">${t.description}<small>${[accountName(data, t.account_id), t.pending ? 'Pending' : '', t.notes, t.created_by_name && t.source === 'manual' ? 'added by ' + t.created_by_name : ''].filter(Boolean).join(' · ')}</small></td>
+            <td class="desc">${t.description}${bizBadge(t)}<small>${[accountName(data, t.account_id), t.pending ? 'Pending' : '', t.notes, t.created_by_name && t.source === 'manual' ? 'added by ' + t.created_by_name : ''].filter(Boolean).join(' · ')}</small></td>
             <td><select class="cat ${t.category_id ? '' : 'none'}" data-cat="${t.id}" aria-label="Category">${catOptions(data, t.category_id)}</select></td>
             <td class="amt ${t.amount > 0 ? 'in' : ''}">${money(t.amount, { sign: true })}</td></tr>`;
         })}</tbody></table></div>
@@ -443,6 +452,7 @@ const transactions = {
     $('#fMonth', el).addEventListener('change', (e) => { txState.month = e.target.value; re(); });
     $('#fCat', el).addEventListener('change', (e) => { txState.cat = e.target.value; re(); });
     $('#fAcct', el)?.addEventListener('change', (e) => { txState.acct = e.target.value; re(); });
+    $('#fScope', el).addEventListener('change', (e) => { txState.scope = e.target.value; re(); });
     $('#more', el)?.addEventListener('click', () => { txState.limit += 200; re(); });
     $('#addTxn', el).addEventListener('click', () => txnForm(ctx));
     $('#importCsv', el).addEventListener('click', () => csvImport(ctx));
@@ -574,7 +584,7 @@ const budget = {
     const { data, calc } = ctx;
     const m = budgetState.month || thisMonth();
     const spentBy = calc.byCategory(m);
-    const cats = data.categories.filter((c) => c.kind === 'expense');
+    const cats = data.categories.filter((c) => c.kind === 'expense' && !isBizCat(c));
     const totalBudget = cats.reduce((s, c) => s + c.budget, 0);
     const totalSpent = [...spentBy.values()].reduce((s, v) => s + v, 0);
     const isCur = m === thisMonth();
@@ -625,7 +635,7 @@ const budget = {
       const months = [1, 2, 3].map((i) => addMonths(thisMonth(), -i));
       const sums = new Map();
       for (const m of months) for (const [id, v] of ctx.calc.byCategory(m)) sums.set(id, (sums.get(id) || 0) + v);
-      const targets = ctx.data.categories.filter((c) => c.kind === 'expense' && !c.budget && (sums.get(c.id) || 0) > 0);
+      const targets = ctx.data.categories.filter((c) => c.kind === 'expense' && !isBizCat(c) && !c.budget && (sums.get(c.id) || 0) > 0);
       if (!targets.length) return toast('Nothing to suggest: either budgets are set or there isn’t 3 months of history yet.');
       const ok = await confirmBox('Suggest budgets', `Set ${targets.length} empty budget${targets.length === 1 ? '' : 's'} to your 3-month average, rounded up to the nearest $10? Budgets you already set won’t change.`, 'Fill them in');
       if (!ok) return;
@@ -718,6 +728,7 @@ export function accountForm(ctx, a) {
       { name: 'type', label: 'Type', type: 'select', value: a?.type || 'checking', options: Object.entries(TYPE_LABEL).map(([k, v]) => [k, v.replace(/s$/, '')]), half: true },
       { name: 'owner', label: 'Whose', type: 'select', value: a?.owner || 'joint', options: owners, half: true },
       ...(manual ? [{ name: 'balance', label: 'Current balance', type: 'money', value: dollars(a?.balance ?? 0), hint: 'For cards and loans, enter what you owe.' }] : []),
+      { name: 'business', label: `🐾 This is the ${bizName(data)} business account`, type: 'checkbox', value: a?.business, hint: 'Everything in a business account counts as business, not household.' },
       ...(a ? [{ name: 'hidden', label: 'Hide this account (leave it out of totals and spending)', type: 'checkbox', value: a.hidden }] : []),
     ],
     onSubmit: async (v) => {
@@ -751,7 +762,7 @@ const accounts = {
       return html`<section class="card mt"><div class="card-head"><h2>${TYPE_ICON[type]} ${TYPE_LABEL[type]}</h2><span class="meta">${money(type === 'credit' || type === 'loan' ? -Math.abs(sum) : sum)}</span></div>
         ${list.map((a) => html`<div class="acct ${a.hidden ? 'hidden-acct' : ''}">
           <span class="aico">${TYPE_ICON[a.type]}</span>
-          <span class="aname">${a.name}<small>${[a.org, owner(a), a.source === 'simplefin' ? 'synced' : 'manual', a.hidden ? 'hidden' : ''].filter(Boolean).join(' · ')}</small></span>
+          <span class="aname">${a.name}${a.business ? html` <span class="pill biz">🐾 Business</span>` : ''}<small>${[a.org, owner(a), a.source === 'simplefin' ? 'synced' : 'manual', a.hidden ? 'hidden' : ''].filter(Boolean).join(' · ')}</small></span>
           <span class="abal">${money(a.type === 'credit' || a.type === 'loan' ? -Math.abs(a.balance) : a.balance)}${a.available !== null && a.available !== a.balance && a.type === 'checking' ? html`<small>${money(a.available)} available</small>` : a.updated_at ? html`<small>updated ${ago(a.updated_at)}</small>` : ''}</span>
           <button class="btn small ghost" data-edit-acct="${a.id}">Edit</button>
         </div>`)}</section>`;
@@ -795,7 +806,10 @@ const settings = {
         <section class="card">
           <div class="card-head"><h2>💵 Paychecks & household</h2></div>
           <form id="hhForm" class="form-grid">
-            <label class="field">Household name<input type="text" name="household_name" value="${s.household_name || ''}" placeholder="The Wiebes"></label>
+            <div class="form-row">
+              <label class="field">Household name<input type="text" name="household_name" value="${s.household_name || ''}" placeholder="The Wiebes"></label>
+              <label class="field">Business name<input type="text" name="business_name" value="${s.business_name || ''}" placeholder="Golden Doodle of the Ozarks"></label>
+            </div>
             <div class="form-row">
               <label class="field">Income, 1st–15th<input type="text" inputmode="decimal" name="income_first" value="${dollars(s.income_first ? Number(s.income_first) : null)}" placeholder="0.00"></label>
               <label class="field">Income, 16th–31st<input type="text" inputmode="decimal" name="income_second" value="${dollars(s.income_second ? Number(s.income_second) : null)}" placeholder="0.00"></label>
@@ -809,7 +823,7 @@ const settings = {
 
         <section class="card">
           <div class="card-head"><h2>🏷️ Categories</h2><button class="btn small" id="addCat">${icon('plus', 14)} Add</button></div>
-          <ul class="mini-list">${data.categories.map((c) => html`<li><span>${c.icon}</span><span class="grow">${c.name} <small class="hint">${c.kind === 'expense' ? '' : c.kind === 'income' ? '· income' : '· not counted as spending'}</small></span><button class="btn small ghost" data-edit-cat="${c.id}">Edit</button></li>`)}</ul>
+          <ul class="mini-list">${data.categories.map((c) => html`<li><span>${c.icon}</span><span class="grow">${c.name} <small class="hint">${isBizCat(c) ? '· 🐾 business ' : ''}${c.kind === 'expense' ? '' : c.kind === 'income' ? '· income' : '· not counted as spending'}</small></span><button class="btn small ghost" data-edit-cat="${c.id}">Edit</button></li>`)}</ul>
         </section>
       </div>
 
@@ -841,7 +855,7 @@ const settings = {
 
         <section class="card">
           <div class="card-head"><h2>⚡ Auto-categorize rules</h2><button class="btn small" id="addRule">${icon('plus', 14)} Add</button></div>
-          ${data.rules.length ? html`<ul class="mini-list">${data.rules.map((r) => html`<li><span class="grow">“${r.match_text}” → ${catLabel(ctx.calc.catById.get(r.category_id))}</span><button class="icon-btn" data-del-rule="${r.id}" aria-label="Delete rule">${icon('x', 15)}</button></li>`)}</ul>`
+          ${data.rules.length ? html`<ul class="mini-list">${data.rules.map((r) => html`<li><span class="grow">“${r.match_text}” → ${catLabel(ctx.calc.catById.get(r.category_id))}${r.business ? ' 🐾' : ''}</span><button class="icon-btn" data-del-rule="${r.id}" aria-label="Delete rule">${icon('x', 15)}</button></li>`)}</ul>`
             : html`<p class="hint" style="margin:0">When a transaction’s description contains some text, give it a category automatically. Rules are also created when you choose “apply to similar”.</p>`}
         </section>
 
@@ -896,6 +910,7 @@ const settings = {
       fields: [
         { name: 'icon', label: 'Emoji', value: c?.icon || '📌', half: true },
         { name: 'kind', label: 'Type', type: 'select', value: c?.kind || 'expense', options: [['expense', 'Spending'], ['income', 'Income'], ['transfer', 'Not spending (transfers, card payments)']], half: true },
+        { name: 'scope', label: 'For', type: 'select', value: c?.scope || 'household', options: [['household', '🏡 Household'], ['business', `🐾 ${bizName(data)}`]] },
         { name: 'name', label: 'Name', value: c?.name, required: true },
         { name: 'budget', label: 'Monthly budget (optional)', type: 'money', value: c?.budget ? dollars(c.budget) : '' },
       ],
@@ -908,7 +923,8 @@ const settings = {
       title: 'New rule',
       fields: [
         { name: 'match_text', label: 'When the description contains', required: true, placeholder: 'e.g. KROGER' },
-        { name: 'category_id', label: 'Set the category to', type: 'select', options: data.categories.map((c) => [c.id, `${c.icon} ${c.name}`]) },
+        { name: 'category_id', label: 'Set the category to', type: 'select', options: catSelectOptions(data).slice(1) },
+        { name: 'business', label: `🐾 Also mark these as ${bizName(data)} business`, type: 'checkbox', value: false },
       ],
       onSubmit: async (v) => { const r = await api('/api/rules', { method: 'POST', body: v }); toast(r.updated ? `Rule added · categorized ${r.updated} existing` : 'Rule added'); refresh(); },
     }));
@@ -920,4 +936,90 @@ const settings = {
   },
 };
 
-export const PAGES = { dashboard, transactions, bills, budget, goals, accounts, settings };
+
+// ---------- BUSINESS: Golden Doodle of the Ozarks ----------
+const bizState = { period: '' };
+export function bizPeriods(data) {
+  const years = [...new Set(data.transactions.filter((t) => t.business).map((t) => t.date.slice(0, 4)))];
+  const months = [...new Set(data.transactions.filter((t) => t.business).map((t) => t.date.slice(0, 7)))].sort().reverse();
+  const y = today().slice(0, 4);
+  if (!years.includes(y)) years.push(y);
+  return { years: years.sort().reverse(), months };
+}
+export function bizCsv(ctx, period) {
+  const { data, calc } = ctx;
+  const rows = calc.business(period).txns.slice().sort((a, b) => a.date.localeCompare(b.date));
+  const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = [['Date', 'Description', 'Category', 'Amount', 'Account', 'Notes'].join(',')];
+  for (const t of rows) lines.push([t.date, t.description, calc.catById.get(t.category_id)?.name || 'Uncategorized', (t.amount / 100).toFixed(2), accountName(data, t.account_id), t.notes].map(cell).join(','));
+  download(`golden-doodle-${period || 'all'}.csv`, lines.join('\n'), 'text/csv');
+}
+const business = {
+  render(ctx) {
+    const { data, calc } = ctx;
+    const { years, months } = bizPeriods(data);
+    const period = bizState.period || today().slice(0, 4);
+    const b = calc.business(period);
+    const label = period.length === 4 ? (period === today().slice(0, 4) ? `${period} so far` : period) : monthName(period);
+    const expCats = [...b.byCat.entries()].sort((x, y) => y[1] - x[1]);
+    const maxCat = Math.max(1, ...expCats.map((e) => e[1]));
+    const bizAcct = data.accounts.find((a) => a.business);
+    const unc = b.txns.filter((t) => !t.category_id).length;
+    return html`
+    <section class="biz-hero">
+      <div class="biz-mark">${icon('paw', 28)}</div>
+      <div><div class="eyebrow">Family business</div><h1>${bizName(data)}</h1><div class="sub">Business books, kept separate from the household budget</div></div>
+      <div class="actions">
+        <select id="bizPeriod">${years.map((y) => html`<option value="${y}" ${y === period ? raw('selected') : ''}>${y}</option>`)}${months.length ? html`<optgroup label="Month">${months.map((m) => html`<option value="${m}" ${m === period ? raw('selected') : ''}>${monthName(m)}</option>`)}</optgroup>` : ''}</select>
+        <button class="btn" id="bizCsv">Export CSV</button>
+        <button class="btn gold" id="bizAdd">${icon('plus', 16)} Business transaction</button>
+      </div>
+    </section>
+    <div class="grid g-4">
+      <section class="card stat"><div class="label">Income · ${label}</div><div class="value" style="color:var(--good-text)">${money(b.income, { whole: true })}</div><div class="foot">puppy sales, deposits</div></section>
+      <section class="card stat"><div class="label">Expenses · ${label}</div><div class="value">${money(b.expenses, { whole: true })}</div><div class="foot">${expCats.length} categor${expCats.length === 1 ? 'y' : 'ies'}</div></section>
+      <section class="card stat stat-hero"><div class="label">${b.profit >= 0 ? 'Profit' : 'Loss'} · ${label}</div><div class="value" style="color:${b.profit >= 0 ? 'var(--navy)' : '#b42d2e'}">${money(b.profit, { whole: true })}</div><div class="foot">income − expenses</div></section>
+      <section class="card stat"><div class="label">Transactions</div><div class="value">${b.txns.length}</div><div class="foot">${unc ? html`<span style="color:var(--brass)">${unc} need a category</span>` : 'all categorized'}</div></section>
+    </div>
+    <div class="grid g-main mt">
+      <section class="card">
+        <div class="card-head"><h2>Business transactions</h2><span class="meta">${label}</span></div>
+        ${b.txns.length ? html`<div class="table-wrap"><table class="tx"><thead><tr><th>Date</th><th>Description</th><th>Category</th><th class="amt">Amount</th></tr></thead><tbody>
+          ${b.txns.map((t) => html`<tr class="row" data-txn="${t.id}"><td class="date">${shortDate(t.date)}</td>
+            <td class="desc">${t.description}<small>${[accountName(data, t.account_id), t.notes].filter(Boolean).join(' · ')}</small></td>
+            <td><select class="cat ${t.category_id ? '' : 'none'}" data-bizcat="${t.id}" aria-label="Category">${catOptions(data, t.category_id)}</select></td>
+            <td class="amt ${t.amount > 0 ? 'in' : ''}">${money(t.amount, { sign: true })}</td></tr>`)}
+        </tbody></table></div>`
+          : html`<div class="empty">No business transactions ${period.length === 4 ? 'this year' : 'this month'} yet.</div>`}
+      </section>
+      <div class="grid">
+        <section class="card">
+          <div class="card-head"><h2>Where the money goes</h2></div>
+          ${expCats.length ? html`<div class="catbars">${expCats.map(([id, v]) => html`<div class="catbar"><span class="cname">${catLabel(calc.catById.get(id))}</span><span class="cval">${money(v, { whole: true })}</span><div class="track"><div class="fill" style="width:${pct(v, maxCat)}%;background:var(--brass)"></div></div></div>`)}</div>`
+            : html`<div class="empty">Business expenses will show here.</div>`}
+        </section>
+        <section class="card">
+          <div class="card-head"><h2>How to mark business</h2></div>
+          <ul class="checklist">
+            <li>Open any transaction and check <b>🐾 business</b>, or pick a 🐾 category. It drops out of the household budget.</li>
+            <li>${bizAcct ? html`✅ <b>${bizAcct.name}</b> is your business account. Everything in it counts automatically.` : html`Open a separate bank account for the business, connect it in SimpleFIN, then mark it <b>business</b> on the <a href="#/accounts">Accounts</a> page. Everything in it counts automatically.`}</li>
+            <li>Make a <a href="#/settings">rule</a> (like “Chewy” → Dog food &amp; supplies) to mark repeat purchases for you.</li>
+            <li>Use <b>Export CSV</b> at tax time for Schedule C.</li>
+          </ul>
+        </section>
+      </div>
+    </div>`;
+  },
+  bind(el, ctx) {
+    const re = rerenderPage('business', ctx);
+    $('#bizPeriod', el).addEventListener('change', (e) => { bizState.period = e.target.value; re(); });
+    $('#bizCsv', el).addEventListener('click', () => bizCsv(ctx, bizState.period || today().slice(0, 4)));
+    $('#bizAdd', el).addEventListener('click', () => txnForm(ctx, null, true));
+    $$('select[data-bizcat]', el).forEach((sel) => sel.addEventListener('change', async () => {
+      try { await api(`/api/transactions/${sel.dataset.bizcat}`, { method: 'PATCH', body: { category_id: sel.value ? Number(sel.value) : null } }); toast('Category saved'); ctx.refresh(); } catch (e) { toast(e.message, true); }
+    }));
+    bindCommon(el, ctx);
+  },
+};
+
+export const PAGES = { dashboard, transactions, bills, budget, goals, business, accounts, settings };

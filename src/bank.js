@@ -73,14 +73,15 @@ const guessType = (name) => {
 // chose last time for the same description, then a few safe built-in guesses.
 export async function makeCategorizer(db) {
   const rules = (await db.prepare(
-    'SELECT match_text, category_id FROM rules ORDER BY LENGTH(match_text) DESC'
+    'SELECT match_text, category_id, business FROM rules ORDER BY LENGTH(match_text) DESC'
   ).all()).results;
   const learned = new Map();
   const past = (await db.prepare(
     `SELECT description, category_id FROM transactions WHERE category_id IS NOT NULL ORDER BY date ASC`
   ).all()).results;
   for (const p of past) learned.set(normalize(p.description), p.category_id);
-  const cats = (await db.prepare('SELECT id, name FROM categories').all()).results;
+  const cats = (await db.prepare('SELECT id, name, scope FROM categories').all()).results;
+  const businessCats = new Set(cats.filter((c) => c.scope === 'business').map((c) => c.id));
   const byName = (n) => cats.find((c) => c.name.toLowerCase() === n.toLowerCase())?.id ?? null;
   const builtins = [
     [/payroll|direct dep|salary|paycheck/i, byName('Paycheck'), (a) => a > 0],
@@ -96,7 +97,7 @@ export async function makeCategorizer(db) {
     [/pharmacy|cvs|walgreens|medical|dental|clinic|hospital|doctor/i, byName('Health'), (a) => a < 0],
     [/church|tithe|donation|charity/i, byName('Giving'), (a) => a < 0],
   ];
-  return (description, amount) => {
+  const categorize = (description, amount) => {
     const d = description.toLowerCase();
     for (const r of rules) if (d.includes(r.match_text.toLowerCase())) return r.category_id;
     const hit = learned.get(normalize(description));
@@ -104,6 +105,12 @@ export async function makeCategorizer(db) {
     for (const [re, id, when] of builtins) if (id && re.test(description) && (!when || when(amount))) return id;
     return null;
   };
+  // A business rule, or a business category, marks the transaction as Golden Doodle business.
+  categorize.isBusiness = (description, categoryId) => {
+    const d = description.toLowerCase();
+    return businessCats.has(categoryId) || rules.some((r) => r.business && d.includes(r.match_text.toLowerCase()));
+  };
+  return categorize;
 }
 
 // Strip card numbers, dates and reference codes so repeat merchants match.
@@ -139,7 +146,7 @@ export async function syncBank(env) {
        ON CONFLICT(source, ext_id) DO UPDATE SET org = excluded.org, balance = excluded.balance,
          available = excluded.available, updated_at = excluded.updated_at`
     ).bind(a.id, a.name, org, guessType(a.name), balance, available, now).run();
-    const acct = await db.prepare(`SELECT id FROM accounts WHERE source = 'simplefin' AND ext_id = ?`).bind(a.id).first();
+    const acct = await db.prepare(`SELECT id, business FROM accounts WHERE source = 'simplefin' AND ext_id = ?`).bind(a.id).first();
 
     // Pending charges get new ids when they post, so replace them on every sync.
     const stmts = [db.prepare(`DELETE FROM transactions WHERE account_id = ? AND pending = 1 AND source = 'simplefin'`).bind(acct.id)];
@@ -158,11 +165,12 @@ export async function syncBank(env) {
         continue;
       }
       added++;
+      const cat = categorize(description, amount);
       stmts.push(db.prepare(
-        `INSERT INTO transactions (account_id, ext_id, date, amount, description, category_id, pending, source, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'simplefin', ?)
+        `INSERT INTO transactions (account_id, ext_id, date, amount, description, category_id, pending, source, created_at, business)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'simplefin', ?, ?)
          ON CONFLICT(account_id, ext_id) DO UPDATE SET amount = excluded.amount, date = excluded.date, pending = excluded.pending`
-      ).bind(acct.id, t.id, date, amount, description, categorize(description, amount), pending, now));
+      ).bind(acct.id, t.id, date, amount, description, cat, pending, now, acct.business || categorize.isBusiness(description, cat) ? 1 : 0));
     }
     for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
   }
@@ -193,7 +201,7 @@ export async function matchBills(db) {
       if (paid) continue;
       const txn = await db.prepare(
         `SELECT id, amount, date FROM transactions
-         WHERE amount < 0 AND date LIKE ? AND LOWER(description) LIKE ?
+         WHERE amount < 0 AND business = 0 AND date LIKE ? AND LOWER(description) LIKE ?
            AND id NOT IN (SELECT txn_id FROM bill_payments WHERE txn_id IS NOT NULL)
          ORDER BY ABS(ABS(amount) - ?) ASC, ABS(CAST(substr(date, 9, 2) AS INTEGER) - ?) ASC LIMIT 1`
       ).bind(`${month}-%`, `%${bill.match_text.toLowerCase().trim()}%`, bill.amount, bill.due_day).first();

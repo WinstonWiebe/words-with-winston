@@ -41,7 +41,7 @@ const rerenderPage = (name, ctx) => () => { const el = $('#page'); el.innerHTML 
 export function goalSpotlight(ctx) {
   const fg = ctx.calc.featuredGoal();
   if (!fg) return '';
-  const { goal: g, left, checks, perCheck } = fg;
+  const { goal: g, left, checks, perCheck, contributed } = fg;
   return html`<section class="spotlight">
     <div class="sp-main">
       <div class="eyebrow">Goal · due ${longDate(g.target_date).replace(/^\w+, /, '')}</div>
@@ -51,7 +51,7 @@ export function goalSpotlight(ctx) {
     </div>
     <div class="sp-side">
       <div class="sp-per">${money(perCheck, { whole: true })}</div>
-      <div class="sp-sub">to set aside each paycheck<br>${checks} paycheck${checks === 1 ? '' : 's'} left</div>
+      <div class="sp-sub">to set aside each paycheck<br>${contributed ? html`${money(contributed, { whole: true })} added this paycheck · ` : ''}${checks} paycheck${checks === 1 ? '' : 's'} left</div>
       <button class="btn small gold" data-add-goal="${g.id}">${icon('plus', 14)} Add money</button>
     </div>
   </section>`;
@@ -67,7 +67,7 @@ export function bindSpotlight(el, ctx) {
       onSubmit: async (v) => {
         const n = parseFloat(v.amount.replace(/[$,]/g, ''));
         if (!(n > 0)) throw new Error('Enter an amount.');
-        await api(`/api/goals/${g.id}`, { method: 'PATCH', body: { add: n } });
+        await api(`/api/goals/${g.id}`, { method: 'PATCH', body: { add: n, date: today() } });
         toast(`Added ${money(n * 100)} to ${g.name} 🎉`);
         ctx.refresh();
       },
@@ -75,7 +75,7 @@ export function bindSpotlight(el, ctx) {
   }));
 }
 export function leftLine(l) {
-  return html`Paycheck ${money(l.income, { whole: true })} − bills ${money(l.bills, { whole: true })}${l.save ? html` − goal ${money(l.save, { whole: true })}` : ''}${l.essentials.map((e) => html` − ${e.cat.name.toLowerCase()} ${money(e.reserve, { whole: true })}`)} − other spending ${money(l.spent, { whole: true })}`;
+  return html`Pay ${money(l.income - l.extra, { whole: true })}${l.expected ? html` <span title="Not in the bank yet; using the usual amount">(${money(l.expected, { whole: true })} expected)</span>` : ''}${l.extra ? html` + bonus ${money(l.extra, { whole: true })}` : ''} − bills ${money(l.bills, { whole: true })}${l.save ? html` − goal ${money(l.save, { whole: true })}` : ''}${l.essentials.map((e) => html` − ${e.cat.name.toLowerCase()} ${money(e.reserve, { whole: true })}`)} − other spending ${money(l.spent, { whole: true })}`;
 }
 // Mini bars: how much of each essential's per-paycheck allowance is used.
 export function essentialBars(l) {
@@ -96,7 +96,9 @@ export function halfCard(ctx, month, which, { compact = false } = {}) {
   // Set aside the spotlight goal's per-paycheck amount for this half and every half until its deadline.
   const fg = calc.featuredGoal();
   const start = calc.halfRange(month, which)[0];
-  const save = fg && start >= calc.halfRange(thisMonth(), calc.currentHalf())[0] && start < fg.goal.target_date ? fg.perCheck : 0;
+  const isCur = start === calc.halfRange(thisMonth(), calc.currentHalf())[0];
+  const save = !fg || start < calc.halfRange(thisMonth(), calc.currentHalf())[0] || start >= fg.goal.target_date ? 0
+    : isCur ? Math.max(Math.min(fg.perCheck, fg.leftAtStart), fg.contributed) : fg.perCheck;
   const leftover = s.income - s.total - save;
   const list = compact ? s.bills : s.bills;
   return html`
@@ -109,7 +111,7 @@ export function halfCard(ctx, month, which, { compact = false } = {}) {
     <div class="sums"><span>Bills <b>${money(s.total)}</b></span><span>Paid <b>${money(s.paid)}</b></span><span>${s.bills.length} bill${s.bills.length === 1 ? '' : 's'}</span></div>
     <div class="progress ${s.total && s.paid >= s.total ? 'good' : ''}" title="${Math.round(pct(s.paid, s.total))}% paid"><span style="width:${pct(s.paid, s.total)}%"></span></div>
     <div style="height:12px"></div>
-    ${s.income ? html`<div class="plan"><span>Paycheck <b>${money(s.income)}</b> − bills <b>${money(s.total)}</b>${save ? html` − goal <b>${money(save)}</b>` : ''}</span><span>= <b class="${leftover >= 0 ? 'pos' : 'neg'}">${money(leftover)}</b> ${leftover >= 0 ? (save ? 'to spend' : 'to spend & save') : 'short'}</span></div>` : ''}
+    ${s.income ? html`<div class="plan"><span>Pay <b>${money(s.income - s.extra)}</b>${s.expected ? html` <small>(${money(s.expected, { whole: true })} expected)</small>` : ''}${s.extra ? html` + bonus <b>${money(s.extra)}</b>` : ''} − bills <b>${money(s.total)}</b>${save ? html` − goal <b>${money(save)}</b>` : ''}</span><span>= <b class="${leftover >= 0 ? 'pos' : 'neg'}">${money(leftover)}</b> ${leftover >= 0 ? (save ? 'to spend' : 'to spend & save') : 'short'}</span></div>` : ''}
     ${list.length ? html`<ul class="bills">${list.map((b) => billRow(ctx, b, month))}</ul>`
       : html`<div class="empty">No bills due ${calc.halfLabel(month, which)} yet.<br><button class="btn small" data-add-bill="${which}">${icon('plus', 14)} Add a bill</button></div>`}
   </section>`;
@@ -271,7 +273,7 @@ const dashboard = {
       <section class="card stat stat-hero">
         <div class="label">Safe to spend · ${shortDate(lts.range[0])}–${Number(lts.range[1].slice(8))} <span class="info" title="${leftLine(lts).s.replace(/<[^>]+>/g, '')}. Truly free money: bills, goal savings and everyday essentials are already taken out.">i</span></div>
         <div class="value" style="color:${lts.left < 0 ? '#b42d2e' : 'var(--navy)'}">${money(lts.left, { whole: true })}</div>
-        <div class="foot">${lts.income ? leftLine(lts) : html`<a href="#/settings">Add your paychecks</a> to see this`}</div>
+        <div class="foot">${lts.income ? leftLine(lts) : html`No paychecks found in the bank yet`}</div>
         ${essentialBars(lts)}
       </section>
       <section class="card stat">
@@ -710,7 +712,7 @@ const goals = {
         onSubmit: async (v) => {
           const n = parseFloat(v.amount.replace(/[$,]/g, ''));
           if (!(n > 0)) throw new Error('Enter an amount.');
-          await api(`/api/goals/${id}`, { method: 'PATCH', body: { add: sign * n } });
+          await api(`/api/goals/${id}`, { method: 'PATCH', body: { add: sign * n, date: today() } });
           toast(sign > 0 ? `Added ${money(n * 100)} to ${g.name}` : `Withdrew ${money(n * 100)}`);
           ctx.refresh();
         },
@@ -818,12 +820,8 @@ const settings = {
               <label class="field">Household name<input type="text" name="household_name" value="${s.household_name || ''}" placeholder="The Wiebes"></label>
               <label class="field">Business name<input type="text" name="business_name" value="${s.business_name || ''}" placeholder="Golden Doodle of the Ozarks"></label>
             </div>
-            <div class="form-row">
-              <label class="field">Income, ${ctx.calc.halfLabel(thisMonth(), 1)}<input type="text" inputmode="decimal" name="income_first" value="${dollars(s.income_first ? Number(s.income_first) : null)}" placeholder="0.00"></label>
-              <label class="field">Income, ${ctx.calc.halfLabel(thisMonth(), 2)}<input type="text" inputmode="decimal" name="income_second" value="${dollars(s.income_second ? Number(s.income_second) : null)}" placeholder="0.00"></label>
-            </div>
             <label class="field">Second half starts on (payday)<input type="number" min="2" max="28" name="split_day" value="${ctx.calc.split}"></label>
-            <p class="hint">Your combined take-home pay for each half of the month. Shows what’s left after that half’s bills.</p>
+            <p class="hint">Pay is read from the bank: anything in an income category (Paycheck, Bonus…) except “Other income”. A paycheck that lands up to 5 days early counts toward the next half. Until someone’s pay arrives, their usual amount is used. Put one-time money in “Bonus & extra income”.</p>
             <label class="field">Cushion to keep in checking<input type="text" inputmode="decimal" name="cushion" value="${dollars(s.cushion ? Number(s.cushion) : null)}" placeholder="0.00"></label>
             <p class="hint">Subtracted from “Checking after bills” so you never plan down to $0.</p>
             <div><button class="btn primary" type="submit">Save</button></div>

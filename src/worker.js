@@ -9,7 +9,7 @@ import {
 import { claimSetupToken, syncBank, getSetting, setSetting, makeCategorizer, matchBills, normalize } from './bank.js';
 
 const MAX_USERS = 4;
-const PUBLIC_SETTINGS = ['split_day', 'paycheck_plan', 'business_name', 'household_name', 'income_first', 'income_second', 'cushion', 'timezone', 'last_sync_at', 'last_sync_error', 'start_day'];
+const PUBLIC_SETTINGS = ['split_day', 'paycheck_plan', 'business_name', 'household_name', 'cushion', 'timezone', 'last_sync_at', 'last_sync_error', 'start_day'];
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -210,7 +210,7 @@ route('GET', '/api/data', async ({ db, user, url }) => {
   since.setUTCDate(1);
   since.setUTCMonth(since.getUTCMonth() - (months - 1));
   const sinceDate = since.toISOString().slice(0, 10);
-  const [users, accounts, categories, txns, rules, bills, payments, goals, settings] = await db.batch([
+  const [users, accounts, categories, txns, rules, bills, payments, goals, settings, contributions] = await db.batch([
     db.prepare('SELECT id, name, email, color FROM users ORDER BY id'),
     db.prepare('SELECT * FROM accounts ORDER BY hidden, type, name'),
     db.prepare('SELECT * FROM categories ORDER BY sort, name'),
@@ -221,6 +221,7 @@ route('GET', '/api/data', async ({ db, user, url }) => {
     db.prepare(`SELECT p.*, u.name AS paid_by_name FROM bill_payments p LEFT JOIN users u ON u.id = p.paid_by WHERE p.month >= ?`).bind(sinceDate.slice(0, 7)),
     db.prepare('SELECT * FROM goals ORDER BY id'),
     db.prepare('SELECT key, value FROM settings'),
+    db.prepare('SELECT * FROM goal_contributions WHERE date >= ? ORDER BY date').bind(sinceDate),
   ]);
   const s = Object.fromEntries(settings.results.filter((r) => PUBLIC_SETTINGS.includes(r.key)).map((r) => [r.key, r.value]));
   s.bank_connected = settings.results.some((r) => r.key === 'simplefin_access');
@@ -228,7 +229,7 @@ route('GET', '/api/data', async ({ db, user, url }) => {
     me: { id: user.id, name: user.name, email: user.email, color: user.color },
     users: users.results, accounts: accounts.results, categories: categories.results,
     transactions: txns.results, rules: rules.results, bills: bills.results,
-    payments: payments.results, goals: goals.results, settings: s, since: sinceDate,
+    payments: payments.results, goals: goals.results, contributions: contributions.results, settings: s, since: sinceDate,
   });
 });
 
@@ -248,7 +249,7 @@ route('PATCH', '/api/settings', async ({ db, body }) => {
     }
     await setSetting(db, 'paycheck_plan', JSON.stringify(plan));
   }
-  for (const key of ['income_first', 'income_second', 'cushion']) if (key in body) await setSetting(db, key, cents(body[key]) ?? null);
+  for (const key of ['cushion']) if (key in body) await setSetting(db, key, cents(body[key]) ?? null);
   return json({ ok: true });
 });
 
@@ -466,13 +467,18 @@ route('POST', '/api/goals', async ({ db, body }) => {
     .bind(name, str(body.icon, 8) || '🎯', target, cents(body.saved) ?? 0, isDate(body.target_date) ? body.target_date : null).run();
   return json({ id: res.meta.last_row_id });
 });
-route('PATCH', '/api/goals/:id', async ({ db, params, body }) => {
+route('PATCH', '/api/goals/:id', async ({ db, params, body, user }) => {
   const g = await db.prepare('SELECT * FROM goals WHERE id = ?').bind(params.id).first();
   if (!g) throw new HttpError(404, 'Goal not found.');
   const saved = 'add' in body ? Math.max(0, g.saved + (cents(body.add) || 0)) : 'saved' in body ? cents(body.saved) ?? g.saved : g.saved;
   await db.prepare('UPDATE goals SET name = ?, icon = ?, target = ?, saved = ?, target_date = ? WHERE id = ?').bind(
     str(body.name, 60) || g.name, str(body.icon, 8) || g.icon, 'target' in body ? cents(body.target) || g.target : g.target, saved,
     'target_date' in body ? (isDate(body.target_date) ? body.target_date : null) : g.target_date, g.id).run();
+  // Remember when money was added, so it counts against that paycheck.
+  if ('add' in body && saved !== g.saved) {
+    await db.prepare('INSERT INTO goal_contributions (goal_id, amount, date, user_id) VALUES (?, ?, ?, ?)')
+      .bind(g.id, saved - g.saved, isDate(body.date) ? body.date : new Date().toISOString().slice(0, 10), user.id).run();
+  }
   return json({ ok: true });
 });
 route('DELETE', '/api/goals/:id', async ({ db, params }) => {

@@ -1,7 +1,7 @@
 // Database schema. Applied automatically on the first request (see ensureSchema in worker.js).
 // All money is stored in integer cents; negative transaction amounts are money out.
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const SCHEMA = `CREATE TABLE IF NOT EXISTS users (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -160,5 +160,16 @@ export const MIGRATIONS = {
       ('Mileage & travel', '🚗', 'expense', 0, 316, 'business'),
       ('Other business', '📦', 'expense', 0, 317, 'business')`,
     `INSERT OR IGNORE INTO settings (key, value) VALUES ('business_name', 'Golden Doodle of the Ozarks')`,
+  ],
+  3: [
+    // Dated goal deposits, so money added to a goal counts against that paycheck's Safe to spend.
+    `CREATE TABLE IF NOT EXISTS goal_contributions (
+      id      INTEGER PRIMARY KEY AUTOINCREMENT,
+      goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+      amount  INTEGER NOT NULL,
+      date    TEXT NOT NULL,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS goal_contributions_date ON goal_contributions (date)`,
   ],
 };

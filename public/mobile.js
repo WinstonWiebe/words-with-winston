@@ -36,7 +36,7 @@ const home = {
     <section class="m-hero">
       <div class="eyebrow">Safe to spend · ${rangeLabel}</div>
       <div class="m-big ${lts.left < 0 ? 'neg' : ''}">${money(lts.left, { whole: true })}</div>
-      <div class="m-sub">${lts.income ? leftLine(lts) : 'Add your paychecks on the laptop version (Settings) to see this.'}</div>
+      <div class="m-sub">${lts.income ? leftLine(lts) : 'No paychecks found in the bank yet.'}</div>
       ${essentialBars(lts)}
     </section>
     <div class="m-goal">${goalSpotlight(ctx)}</div>

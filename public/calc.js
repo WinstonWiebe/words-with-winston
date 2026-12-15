@@ -1,5 +1,5 @@
 // The household's numbers, worked out from the raw data once per render.
-import { daysIn, today, thisMonth, addMonths, ordinal } from './lib.js';
+import { daysIn, today, thisMonth, addMonths, ordinal, parseDate, ymd } from './lib.js';
 
 export function makeCalc(data) {
   const catById = new Map(data.categories.map((c) => [c.id, c]));
@@ -52,6 +52,56 @@ export function makeCalc(data) {
     if (days <= 3) return { key: 'soon', label: days === 0 ? 'Due today' : `Due in ${days}d` };
     return { key: 'upcoming', label: '' };
   }
+  const isBonus = (t) => { const c = catById.get(t.category_id); return !!c && c.kind === 'income' && /bonus/i.test(c.name); };
+
+  // ----- income, read from the bank -----
+  // Paychecks count toward the half they pay for: one that lands a few days early (the 29th, or the 12th
+  // when the 15th is a weekend) funds the next half. "Other income" (cash, refunds…) isn't counted.
+  const EARLY = 5;
+  const shiftDay = (d, n) => { const x = parseDate(d); x.setDate(x.getDate() + n); return ymd(x); };
+  const isPay = (t) => { const c = catById.get(t.category_id); return t.amount > 0 && !!c && c.kind === 'income' && c.scope !== 'business' && c.name !== 'Other income'; };
+  const payTxns = counted.filter(isPay);
+  const payWindow = (month, which) => halfRange(month, which).map((d) => shiftDay(d, -EARLY));
+  const prevHalf = (month, which) => (which === 2 ? [month, 1] : [addMonths(month, -1), 2]);
+  const nextHalf = (month, which) => (which === 1 ? [month, 2] : [addMonths(month, 1), 1]);
+  // Regular pay received in a half, by account (each person's pay lands in its own account).
+  function regularByAccount(month, which) {
+    const [a, z] = payWindow(month, which);
+    const by = new Map();
+    for (const t of payTxns) if (t.date >= a && t.date <= z && !isBonus(t)) by.set(t.account_id, (by.get(t.account_id) || 0) + t.amount);
+    return by;
+  }
+  // What each account usually gets per paycheck: the average over the last 4 halves it was paid in.
+  const expectedCache = new Map();
+  function expectedByAccount(month, which) {
+    const key = month + which;
+    if (expectedCache.has(key)) return expectedCache.get(key);
+    const totals = new Map(), hits = new Map();
+    let [m, w] = prevHalf(month, which);
+    for (let i = 0; i < 4; i++) {
+      for (const [acct, amt] of regularByAccount(m, w)) { totals.set(acct, (totals.get(acct) || 0) + amt); hits.set(acct, (hits.get(acct) || 0) + 1); }
+      [m, w] = prevHalf(m, w);
+    }
+    const exp = new Map();
+    for (const [acct, n] of hits) if (n >= 2) exp.set(acct, Math.round(totals.get(acct) / n));
+    expectedCache.set(key, exp);
+    return exp;
+  }
+  // Income for a half = pay that has arrived + (for a half not over yet) the usual pay of anyone not paid yet + bonuses.
+  function incomeFor(month, which) {
+    const [a, z] = payWindow(month, which);
+    const got = regularByAccount(month, which);
+    const received = [...got.values()].reduce((x, n) => x + n, 0);
+    const extra = payTxns.filter((t) => t.date >= a && t.date <= z && isBonus(t)).reduce((x, t) => x + t.amount, 0);
+    const pending = [];
+    if (z >= today()) {
+      for (const [acct, amt] of expectedByAccount(month, which)) {
+        if (!got.has(acct)) pending.push({ account: data.accounts.find((x) => x.id === acct), amount: amt });
+      }
+    }
+    const expected = pending.reduce((x, p) => x + p.amount, 0);
+    return { income: received + expected + extra, received, expected, pending, extra };
+  }
   function halfSummary(month, which) {
     const bills = data.bills.filter((b) => b.active && half(b) === which).sort((a, b) => a.due_day - b.due_day || a.name.localeCompare(b.name));
     let total = 0, paid = 0;
@@ -60,8 +110,7 @@ export function makeCalc(data) {
       total += p ? p.amount : b.amount;
       if (p) paid += p.amount;
     }
-    const income = Number(data.settings[which === 1 ? 'income_first' : 'income_second'] || 0);
-    return { bills, total, paid, left: total - paid, income };
+    return { bills, total, paid, left: total - paid, ...incomeFor(month, which) };
   }
   const currentHalf = () => (Number(today().slice(8, 10)) < split ? 1 : 2);
 
@@ -104,7 +153,7 @@ export function makeCalc(data) {
 
   // The goal with the nearest deadline that isn't reached yet gets the spotlight.
   function featuredGoal() {
-    const open = data.goals.filter((g) => g.target_date && g.saved < g.target).sort((a, b) => a.target_date.localeCompare(b.target_date));
+    const open = data.goals.filter((g) => g.target_date && g.target_date > today() && (g.saved < g.target || (data.contributions || []).some((c) => c.goal_id === g.id && c.date >= halfRange(thisMonth(), currentHalf())[0]))).sort((a, b) => a.target_date.localeCompare(b.target_date));
     const g = open[0];
     if (!g) return null;
     // Count paychecks (half-months) from the current half up to the deadline.
@@ -113,8 +162,14 @@ export function makeCalc(data) {
       checks++;
       if (which === 1) which = 2; else { which = 1; m = addMonths(m, 1); }
     }
+    // Money added this paycheck counts toward this paycheck's share; the share itself is worked out
+    // from what was left when the paycheck started, so it doesn't shrink as you add money.
+    const [a, z] = halfRange(thisMonth(), currentHalf());
+    const contributed = (data.contributions || []).filter((c) => c.goal_id === g.id && c.date >= a && c.date <= z).reduce((x, c) => x + c.amount, 0);
     const left = g.target - g.saved;
-    return { goal: g, left, checks, perCheck: checks ? Math.ceil(left / checks) : left };
+    const leftAtStart = left + contributed;
+    const perCheck = checks ? Math.ceil(leftAtStart / checks) : leftAtStart;
+    return { goal: g, left, leftAtStart, contributed, checks, perCheck };
   }
 
   function paycheckPlan() {
@@ -138,8 +193,9 @@ export function makeCalc(data) {
     const reserved = essentials.reduce((x, e) => x + e.reserve, 0);
     const spent = -everyday.filter((t) => !(t.category_id in plan)).reduce((x, t) => x + t.amount, 0);
     const fg = featuredGoal();
-    const save = fg ? Math.min(fg.perCheck, fg.left) : 0;
-    return { income: s.income, bills: s.total, save, essentials, reserved, spent,
+    // This paycheck's goal money: its share, or more if you've already moved more.
+    const save = fg ? Math.max(Math.min(fg.perCheck, fg.leftAtStart), fg.contributed) : 0;
+    return { income: s.income, extra: s.extra, expected: s.expected, pending: s.pending, bills: s.total, save, essentials, reserved, spent,
       left: s.income - s.total - save - reserved - spent, range: [a, b], goal: fg };
   }
 

@@ -206,8 +206,10 @@ export async function matchBills(db) {
   let marked = 0;
   for (const bill of bills) {
     for (const month of months) {
-      const paid = await db.prepare('SELECT 1 FROM bill_payments WHERE bill_id = ? AND month = ?').bind(bill.id, month).first();
-      if (paid) continue;
+      // A bill you checked off by hand still gets linked to the bank charge when it posts,
+      // so the paid amount becomes the real one.
+      const paid = await db.prepare('SELECT txn_id FROM bill_payments WHERE bill_id = ? AND month = ?').bind(bill.id, month).first();
+      if (paid && paid.txn_id) continue;
       const txn = await db.prepare(
         `SELECT id, amount, date FROM transactions
          WHERE amount < 0 AND business = 0 AND date LIKE ? AND LOWER(description) LIKE ?
@@ -215,9 +217,14 @@ export async function matchBills(db) {
          ORDER BY ABS(ABS(amount) - ?) ASC, ABS(CAST(substr(date, 9, 2) AS INTEGER) - ?) ASC LIMIT 1`
       ).bind(`${month}-%`, `%${bill.match_text.toLowerCase().trim()}%`, bill.amount, bill.due_day).first();
       if (!txn) continue;
-      await db.prepare(
-        `INSERT OR IGNORE INTO bill_payments (bill_id, month, amount, paid_on, txn_id) VALUES (?, ?, ?, ?, ?)`
-      ).bind(bill.id, month, Math.abs(txn.amount), txn.date, txn.id).run();
+      if (paid) {
+        await db.prepare('UPDATE bill_payments SET amount = ?, paid_on = ?, txn_id = ? WHERE bill_id = ? AND month = ?')
+          .bind(Math.abs(txn.amount), txn.date, txn.id, bill.id, month).run();
+      } else {
+        await db.prepare(
+          `INSERT OR IGNORE INTO bill_payments (bill_id, month, amount, paid_on, txn_id) VALUES (?, ?, ?, ?, ?)`
+        ).bind(bill.id, month, Math.abs(txn.amount), txn.date, txn.id).run();
+      }
       // Give the bank charge the bill's category if it doesn't have one yet.
       if (bill.category_id) {
         await db.prepare('UPDATE transactions SET category_id = ? WHERE id = ? AND category_id IS NULL').bind(bill.category_id, txn.id).run();

@@ -1,5 +1,5 @@
 // The household's numbers, worked out from the raw data once per render.
-import { daysIn, today, thisMonth, addMonths } from './lib.js';
+import { daysIn, today, thisMonth, addMonths, ordinal } from './lib.js';
 
 export function makeCalc(data) {
   const catById = new Map(data.categories.map((c) => [c.id, c]));
@@ -38,7 +38,9 @@ export function makeCalc(data) {
 
   // ----- bills -----
   const dueDate = (bill, month) => `${month}-${String(Math.min(bill.due_day, daysIn(month))).padStart(2, '0')}`;
-  const half = (bill) => (bill.due_day <= 15 ? 1 : 2);
+  // The second half of the month starts on payday (Settings: default the 15th).
+  const split = Math.min(28, Math.max(2, Number(data.settings.split_day) || 15));
+  const half = (bill) => (bill.due_day < split ? 1 : 2);
   const payment = (bill, month) => data.payments.find((p) => p.bill_id === bill.id && p.month === month);
   function billStatus(bill, month) {
     const p = payment(bill, month);
@@ -61,7 +63,7 @@ export function makeCalc(data) {
     const income = Number(data.settings[which === 1 ? 'income_first' : 'income_second'] || 0);
     return { bills, total, paid, left: total - paid, income };
   }
-  const currentHalf = () => (Number(today().slice(8, 10)) <= 15 ? 1 : 2);
+  const currentHalf = () => (Number(today().slice(8, 10)) < split ? 1 : 2);
 
   // ----- balances -----
   const acct = data.accounts.filter((a) => !a.hidden && !a.business);
@@ -91,7 +93,13 @@ export function makeCalc(data) {
   const billMatchers = data.bills.filter((b) => b.active && b.match_text).map((b) => b.match_text.toLowerCase());
   const isBillTxn = (t) => billTxnIds.has(t.id) || billMatchers.some((m) => t.description.toLowerCase().includes(m));
   const acctType = new Map(data.accounts.map((a) => [a.id, a.type]));
-  const halfRange = (month, which) => (which === 1 ? [`${month}-01`, `${month}-15`] : [`${month}-16`, `${month}-${String(daysIn(month)).padStart(2, '0')}`]);
+  const dd = (n) => String(n).padStart(2, '0');
+  const halfRange = (month, which) => (which === 1 ? [`${month}-01`, `${month}-${dd(split - 1)}`] : [`${month}-${dd(split)}`, `${month}-${dd(daysIn(month))}`]);
+  // "1st–14th" / "15th–31st" (long) or "1–14" / "15–31" (short).
+  const halfLabel = (month, which, long = true) => {
+    const o = (n) => (long ? ordinal(n) : String(n));
+    return which === 1 ? `${o(1)}–${o(split - 1)}` : `${o(split)}–${o(daysIn(month))}`;
+  };
   const halfStart = (month, which) => halfRange(month, which)[0];
 
   // The goal with the nearest deadline that isn't reached yet gets the spotlight.
@@ -161,7 +169,7 @@ export function makeCalc(data) {
 
   return {
     catById, kindOf, isSpend, isIncome, inMonth, spendOf, incomeOf, byCategory, cumulative,
-    dueDate, half, payment, billStatus, halfSummary, currentHalf, halfRange, leftToSpend, featuredGoal, paycheckPlan, isBillTxn,
+    dueDate, half, payment, billStatus, halfSummary, currentHalf, halfRange, halfLabel, split, leftToSpend, featuredGoal, paycheckPlan, isBillTxn,
     business, cash, checking, debt, invest, netWorth, safeToSpend, monthlyTrend, uncategorized, counted,
   };
 }

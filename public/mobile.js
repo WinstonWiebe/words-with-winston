@@ -23,9 +23,9 @@ const home = {
     const spent = calc.spendOf(calc.inMonth(m));
     const budgetTotal = data.categories.filter((c) => c.kind === 'expense').reduce((s, c) => s + c.budget, 0);
     const end = daysIn(m);
-    const rangeLabel = which === 1 ? `${monthName(m, { month: 'short' })} 1–15` : `${monthName(m, { month: 'short' })} 16–${end}`;
+    const rangeLabel = `${monthName(m, { month: 'short' })} ${calc.halfLabel(m, which, false)}`;
     const nextM = which === 1 ? m : addMonths(m, 1);
-    const nextLabel = which === 1 ? `${monthName(m, { month: 'short' })} 16–${end}` : `${monthName(nextM, { month: 'short' })} 1–15`;
+    const nextLabel = `${monthName(nextM, { month: 'short' })} ${calc.halfLabel(nextM, which === 1 ? 2 : 1, false)}`;
     const unpaid = half.bills.filter((b) => !calc.payment(b, m));
     const cats = [...calc.byCategory(m).entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 4);
     const s = data.settings;
@@ -90,7 +90,7 @@ const bills = {
     <div class="m-greet"><h1>Bills</h1><button class="btn small primary" data-add-bill="${which}">${icon('plus', 14)} Add</button></div>
     <div class="m-row">
       <div class="month-switch"><button class="icon-btn" data-step="-1" aria-label="Previous month">${icon('left')}</button><span>${monthName(m, { month: 'short', year: 'numeric' })}</span><button class="icon-btn" data-step="1" aria-label="Next month">${icon('right')}</button></div>
-      <div class="seg"><button data-half="1" class="${which === 1 ? 'on' : ''}">1st–15th</button><button data-half="2" class="${which === 2 ? 'on' : ''}">16th–${ordinal(end)}</button></div>
+      <div class="seg"><button data-half="1" class="${which === 1 ? 'on' : ''}">${ctx.calc.halfLabel(m, 1)}</button><button data-half="2" class="${which === 2 ? 'on' : ''}">${ctx.calc.halfLabel(m, 2)}</button></div>
     </div>
     ${halfCard(ctx, m, which)}
     <p class="m-note">Tap the box to check a bill off. Tap a name to edit it.</p>`;

@@ -92,7 +92,7 @@ export function halfCard(ctx, month, which, { compact = false } = {}) {
   const isNow = month === thisMonth() && calc.currentHalf() === which;
   const end = daysIn(month);
   const short = monthName(month, { month: 'short' });
-  const range = which === 1 ? `${short} 1st – 15th` : `${short} 16th – ${ordinal(end)}`;
+  const range = `${short} ${calc.halfLabel(month, which).replace('–', ' – ')}`;
   // Set aside the spotlight goal's per-paycheck amount for this half and every half until its deadline.
   const fg = calc.featuredGoal();
   const start = calc.halfRange(month, which)[0];
@@ -111,7 +111,7 @@ export function halfCard(ctx, month, which, { compact = false } = {}) {
     <div style="height:12px"></div>
     ${s.income ? html`<div class="plan"><span>Paycheck <b>${money(s.income)}</b> − bills <b>${money(s.total)}</b>${save ? html` − goal <b>${money(save)}</b>` : ''}</span><span>= <b class="${leftover >= 0 ? 'pos' : 'neg'}">${money(leftover)}</b> ${leftover >= 0 ? (save ? 'to spend' : 'to spend & save') : 'short'}</span></div>` : ''}
     ${list.length ? html`<ul class="bills">${list.map((b) => billRow(ctx, b, month))}</ul>`
-      : html`<div class="empty">No bills due ${which === 1 ? '1st–15th' : 'after the 15th'} yet.<br><button class="btn small" data-add-bill="${which}">${icon('plus', 14)} Add a bill</button></div>`}
+      : html`<div class="empty">No bills due ${calc.halfLabel(month, which)} yet.<br><button class="btn small" data-add-bill="${which}">${icon('plus', 14)} Add a bill</button></div>`}
   </section>`;
 }
 export function billRow(ctx, b, month) {
@@ -139,7 +139,7 @@ export function billForm(ctx, bill, presetHalf) {
     fields: [
       { name: 'name', label: 'Bill name', value: bill?.name, required: true, placeholder: 'Mortgage, Electric, Car insurance…' },
       { name: 'amount', label: 'Amount', type: 'money', value: dollars(bill?.amount), required: true, placeholder: '0.00', half: true },
-      { name: 'due_day', label: 'Due day of month', type: 'number', value: bill?.due_day ?? (presetHalf === 2 ? 20 : 1), required: true, half: true },
+      { name: 'due_day', label: 'Due day of month', type: 'number', value: bill?.due_day ?? (presetHalf === 2 ? ctx.calc.split + 5 : 1), required: true, half: true },
       { name: 'category_id', label: 'Category', type: 'select', value: bill?.category_id ?? '', options: catSelectOptions(data) },
       { name: 'match_text', label: 'Auto-mark paid when the bank shows… (optional)', value: bill?.match_text, placeholder: 'e.g. GEICO or CITY UTILITIES', hint: 'When a bank charge containing this text posts in the same month, the bill is checked off for you.' },
       { name: 'notes', label: 'Notes', value: bill?.notes, placeholder: 'Account #, website, who pays it…' },
@@ -254,7 +254,7 @@ const dashboard = {
         <div class="card-head"><h2>Let’s get the Wiebe ledger set up</h2></div>
         <ol class="steps">
           <li><b>Connect your bank</b> in <a href="#/settings">Settings → Bank connection</a> (or import a CSV on Transactions).</li>
-          <li><b>Add your monthly bills</b> with their due days. They’ll sort into 1st–15th and 16th–31st automatically.</li>
+          <li><b>Add your monthly bills</b> with their due days. They’ll sort into the two halves of the month (split on payday) automatically.</li>
           <li><b>Enter your paychecks</b> for each half of the month in Settings to see what’s left over.</li>
           <li><b>Invite your spouse</b> from Settings → People.</li>
         </ol>
@@ -566,7 +566,7 @@ const bills = {
     const paused = data.bills.filter((x) => !x.active);
     return html`
     <div class="page-head">
-      <div><h1>Bills</h1><div class="sub">Split by paycheck: 1st–15th and 16th–end of month</div></div>
+      <div><h1>Bills</h1><div class="sub">Split by paycheck: ${calc.halfLabel(m, 1)} and ${calc.halfLabel(m, 2)}</div></div>
       <div class="actions">${monthSwitch(m)}<button class="btn primary" data-add-bill="1">${icon('plus', 16)} Add bill</button></div>
     </div>
     <div class="grid g-4" style="margin-bottom:18px">
@@ -819,9 +819,10 @@ const settings = {
               <label class="field">Business name<input type="text" name="business_name" value="${s.business_name || ''}" placeholder="Golden Doodle of the Ozarks"></label>
             </div>
             <div class="form-row">
-              <label class="field">Income, 1st–15th<input type="text" inputmode="decimal" name="income_first" value="${dollars(s.income_first ? Number(s.income_first) : null)}" placeholder="0.00"></label>
-              <label class="field">Income, 16th–31st<input type="text" inputmode="decimal" name="income_second" value="${dollars(s.income_second ? Number(s.income_second) : null)}" placeholder="0.00"></label>
+              <label class="field">Income, ${ctx.calc.halfLabel(thisMonth(), 1)}<input type="text" inputmode="decimal" name="income_first" value="${dollars(s.income_first ? Number(s.income_first) : null)}" placeholder="0.00"></label>
+              <label class="field">Income, ${ctx.calc.halfLabel(thisMonth(), 2)}<input type="text" inputmode="decimal" name="income_second" value="${dollars(s.income_second ? Number(s.income_second) : null)}" placeholder="0.00"></label>
             </div>
+            <label class="field">Second half starts on (payday)<input type="number" min="2" max="28" name="split_day" value="${ctx.calc.split}"></label>
             <p class="hint">Your combined take-home pay for each half of the month. Shows what’s left after that half’s bills.</p>
             <label class="field">Cushion to keep in checking<input type="text" inputmode="decimal" name="cushion" value="${dollars(s.cushion ? Number(s.cushion) : null)}" placeholder="0.00"></label>
             <p class="hint">Subtracted from “Checking after bills” so you never plan down to $0.</p>

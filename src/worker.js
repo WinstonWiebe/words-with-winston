@@ -9,7 +9,7 @@ import {
 import { claimSetupToken, syncBank, getSetting, setSetting, makeCategorizer, matchBills, normalize } from './bank.js';
 
 const MAX_USERS = 4;
-const PUBLIC_SETTINGS = ['paycheck_plan', 'business_name', 'household_name', 'income_first', 'income_second', 'cushion', 'timezone', 'last_sync_at', 'last_sync_error', 'start_day'];
+const PUBLIC_SETTINGS = ['split_day', 'paycheck_plan', 'business_name', 'household_name', 'income_first', 'income_second', 'cushion', 'timezone', 'last_sync_at', 'last_sync_error', 'start_day'];
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -234,6 +234,11 @@ route('GET', '/api/data', async ({ db, user, url }) => {
 
 route('PATCH', '/api/settings', async ({ db, body }) => {
   for (const key of ['household_name', 'business_name', 'timezone']) if (key in body) await setSetting(db, key, str(body[key], 80) || null);
+  if ('split_day' in body) {
+    const d = int(body.split_day);
+    if (!(d >= 2 && d <= 28)) bad('Payday must be between the 2nd and the 28th.');
+    await setSetting(db, 'split_day', d);
+  }
   // Money set aside every paycheck for a category (e.g. groceries, gas): { categoryId: cents }.
   if ('paycheck_plan' in body) {
     const plan = {};

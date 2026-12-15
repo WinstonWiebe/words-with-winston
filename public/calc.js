@@ -1,0 +1,103 @@
+// The household's numbers, worked out from the raw data once per render.
+import { daysIn, today, thisMonth, addMonths } from './lib.js';
+
+export function makeCalc(data) {
+  const catById = new Map(data.categories.map((c) => [c.id, c]));
+  const kindOf = (t) => catById.get(t.category_id)?.kind ?? (t.amount > 0 ? 'income' : 'expense');
+  // Spending = money out (minus refunds) in expense categories or uncategorized. Transfers never count.
+  const isSpend = (t) => kindOf(t) === 'expense';
+  const isIncome = (t) => kindOf(t) === 'income';
+  const visibleAccounts = new Set(data.accounts.filter((a) => !a.hidden).map((a) => a.id));
+  const counted = data.transactions.filter((t) => t.account_id === null || visibleAccounts.has(t.account_id));
+
+  const inMonth = (month) => counted.filter((t) => t.date.startsWith(month));
+  const spendOf = (txns) => -txns.filter(isSpend).reduce((s, t) => s + t.amount, 0);
+  const incomeOf = (txns) => txns.filter(isIncome).reduce((s, t) => s + t.amount, 0);
+
+  function byCategory(month) {
+    const map = new Map();
+    for (const t of inMonth(month)) {
+      if (!isSpend(t)) continue;
+      const key = t.category_id ?? 0;
+      map.set(key, (map.get(key) || 0) - t.amount);
+    }
+    return map; // category id (0 = uncategorized) -> cents spent
+  }
+
+  // Running total of spending by day of month, for the "this month vs last" chart.
+  function cumulative(month, untilDay) {
+    const days = daysIn(month);
+    const perDay = new Array(days + 1).fill(0);
+    for (const t of inMonth(month)) if (isSpend(t)) perDay[Number(t.date.slice(8, 10))] -= t.amount;
+    const out = [];
+    let run = 0;
+    for (let d = 1; d <= Math.min(days, untilDay ?? days); d++) { run += perDay[d]; out.push([d, run]); }
+    return out;
+  }
+
+  // ----- bills -----
+  const dueDate = (bill, month) => `${month}-${String(Math.min(bill.due_day, daysIn(month))).padStart(2, '0')}`;
+  const half = (bill) => (bill.due_day <= 15 ? 1 : 2);
+  const payment = (bill, month) => data.payments.find((p) => p.bill_id === bill.id && p.month === month);
+  function billStatus(bill, month) {
+    const p = payment(bill, month);
+    if (p) return { key: 'paid', label: 'Paid', p };
+    const due = dueDate(bill, month);
+    const t = today();
+    if (due < t) return { key: 'late', label: 'Past due' };
+    const days = Math.round((new Date(due) - new Date(t)) / 864e5);
+    if (days <= 3) return { key: 'soon', label: days === 0 ? 'Due today' : `Due in ${days}d` };
+    return { key: 'upcoming', label: '' };
+  }
+  function halfSummary(month, which) {
+    const bills = data.bills.filter((b) => b.active && half(b) === which).sort((a, b) => a.due_day - b.due_day || a.name.localeCompare(b.name));
+    let total = 0, paid = 0;
+    for (const b of bills) {
+      const p = payment(b, month);
+      total += p ? p.amount : b.amount;
+      if (p) paid += p.amount;
+    }
+    const income = Number(data.settings[which === 1 ? 'income_first' : 'income_second'] || 0);
+    return { bills, total, paid, left: total - paid, income };
+  }
+  const currentHalf = () => (Number(today().slice(8, 10)) <= 15 ? 1 : 2);
+
+  // ----- balances -----
+  const acct = data.accounts.filter((a) => !a.hidden);
+  const sumType = (types) => acct.filter((a) => types.includes(a.type)).reduce((s, a) => s + a.balance, 0);
+  const cash = sumType(['checking', 'savings', 'cash']);
+  const checking = acct.filter((a) => a.type === 'checking' || a.type === 'cash').reduce((s, a) => s + (a.available ?? a.balance), 0);
+  // Credit and loan balances come in negative from most banks; treat them as owed either way.
+  const debt = acct.filter((a) => a.type === 'credit' || a.type === 'loan').reduce((s, a) => s + Math.abs(a.balance), 0);
+  const invest = sumType(['investment']);
+  const netWorth = cash + invest - debt;
+
+  // Safe to spend: checking money minus unpaid bills still due this half, minus your cushion.
+  function safeToSpend() {
+    const m = thisMonth();
+    const t = today();
+    const which = currentHalf();
+    const unpaid = data.bills.filter((b) => b.active && half(b) === which && !payment(b, m) && dueDate(b, m) >= t.slice(0, 8) + '01')
+      .reduce((s, b) => s + b.amount, 0);
+    const cushion = Number(data.settings.cushion || 0);
+    return { value: checking - unpaid - cushion, checking, unpaid, cushion };
+  }
+
+  function monthlyTrend(n = 6) {
+    const out = [];
+    for (let i = n - 1; i >= 0; i--) {
+      const m = addMonths(thisMonth(), -i);
+      const tx = inMonth(m);
+      out.push({ month: m, spend: spendOf(tx), income: incomeOf(tx) });
+    }
+    return out;
+  }
+
+  const uncategorized = counted.filter((t) => t.category_id === null && t.date >= addMonths(thisMonth(), -1) + '-01');
+
+  return {
+    catById, kindOf, isSpend, isIncome, inMonth, spendOf, incomeOf, byCategory, cumulative,
+    dueDate, half, payment, billStatus, halfSummary, currentHalf,
+    cash, checking, debt, invest, netWorth, safeToSpend, monthlyTrend, uncategorized, counted,
+  };
+}

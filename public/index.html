@@ -2,185 +2,54 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
-<title>Words With Winston · Study</title>
+<meta name="theme-color" content="#13233a">
+<title>The Wiebes · Household Ledger</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Wiebe Ledger">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bitter:ital,wght@0,500;0,700;0,800;1,500&family=Work+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="study.css">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="app.css">
 </head>
 <body>
 
-<!-- ============ Password gate ============ -->
-<main id="gate" class="gate" hidden>
-  <form id="gateForm" class="gate-card" autocomplete="off">
-    <svg class="seal" width="132" height="132" viewBox="0 0 160 160" aria-hidden="true">
-      <use href="#seal"/>
-    </svg>
-    <h1>Words With Winston</h1>
-    <p class="tagline">Field notes from the Word.</p>
-    <label for="pw" class="eyebrow">Study password</label>
-    <input id="pw" type="password" autocomplete="current-password" required autofocus>
-    <label class="remember"><input id="remember" type="checkbox"> Keep me signed in on this device</label>
-    <button type="submit" class="btn primary">Enter the study</button>
-    <p id="gateMsg" class="gate-msg" role="alert"></p>
-  </form>
-</main>
-
-<!-- ============ App ============ -->
-<div id="app" hidden>
-  <header class="top">
-    <a href="#" class="brand" data-go="home">
-      <svg width="52" height="52" viewBox="0 0 160 160" aria-hidden="true"><use href="#seal"/></svg>
-      <span>
-        <span class="brand-name">Words With Winston</span>
-        <span class="brand-sub">Field notes · Vol. 1</span>
-      </span>
-    </a>
-    <div class="search">
-      <input id="search" type="search" placeholder="Search notes, verses, tags…  ( / )" aria-label="Search notes">
-    </div>
-    <nav class="top-actions">
-      <button class="btn primary" id="newNoteTop">New note</button>
-      <details class="menu">
-        <summary class="btn ghost">More</summary>
-        <div class="menu-pop">
-          <button id="exportBtn">Export all notes</button>
-          <label class="menu-file">Import notes<input id="importFile" type="file" accept="application/json"></label>
-          <button id="addLinkBtn">Add a quick link</button>
-          <button id="lockBtn">Lock the study</button>
-        </div>
-      </details>
-    </nav>
-  </header>
-
-  <!-- Home / landing -->
-  <section id="home" class="view">
-    <div class="hero">
-      <div class="hero-text">
-        <div class="eyebrow" id="greetDate"></div>
-        <h1 id="greeting">Good evening, Winston.</h1>
-        <p class="tagline">Field notes from the Word.</p>
-        <div class="hero-actions">
-          <button class="btn primary" id="continueBtn" hidden>Continue reading</button>
-          <button class="btn outline" id="newNoteHero">Start a new note</button>
-        </div>
-      </div>
-      <aside class="verse-card">
-        <div class="eyebrow light">Today's verse</div>
-        <blockquote id="verseText"></blockquote>
-        <div class="rule"></div>
-        <cite id="verseRef"></cite>
-      </aside>
-    </div>
-
-    <div class="stats" id="stats"></div>
-
-    <div class="section-head">
-      <h2>The shelves</h2>
-      <button class="btn ghost small" id="newShelfBtn">+ New notebook</button>
-    </div>
-    <div class="shelves" id="shelves"></div>
-
-    <div class="two-col">
-      <div>
-        <div class="section-head"><h2>Recently written</h2></div>
-        <ol class="recent" id="recent"></ol>
-      </div>
-      <div>
-        <div class="section-head"><h2>Tags</h2></div>
-        <div class="tagcloud" id="tagcloud"></div>
-        <div class="section-head"><h2>Quick links</h2></div>
-        <ul class="links" id="links"></ul>
-      </div>
-    </div>
-  </section>
-
-  <!-- Notebook + note view -->
-  <section id="study" class="view study" hidden>
-    <aside class="side">
-      <button class="side-back" data-go="home">← All shelves</button>
-      <div class="side-title" id="sideTitle"></div>
-      <div class="side-kind" id="sideKind"></div>
-      <ol class="side-list" id="sideList"></ol>
-      <button class="btn outline small" id="sideNew">+ Note in this notebook</button>
-      <button class="side-del" id="delShelf">Delete notebook</button>
-    </aside>
-    <article class="page" id="page">
-      <div class="empty" id="emptyPage">
-        <p>Pick a note on the left, or start a new one.</p>
-      </div>
-      <div id="noteWrap" hidden>
-        <div class="note-bar">
-          <div class="seg">
-            <button id="modeRead" class="on">Read</button>
-            <button id="modeEdit">Write</button>
-          </div>
-          <span class="saved" id="saved"></span>
-          <button class="side-del" id="delNote">Delete note</button>
-        </div>
-        <!-- read -->
-        <div id="readView">
-          <h1 id="rTitle"></h1>
-          <div class="chips" id="rTags"></div>
-          <div class="prose" id="rBody"></div>
-        </div>
-        <!-- edit -->
-        <div id="editView" hidden>
-          <input id="eTitle" class="e-title" placeholder="Title — e.g. Romans 3:21–26">
-          <input id="eTags" class="e-tags" placeholder="tags, separated by commas — e.g. romans, justification">
-          <textarea id="eBody" class="e-body" placeholder="Write here…
-
-## A heading
-Plain paragraphs, **bold**, *italic*.
-- a list item
-> Key point — a callout box
-Verse references like Romans 5:1 become links."></textarea>
-          <p class="hint">## heading · **bold** · *italic* · - list · &gt; callout · references like John 3:16 link to the text</p>
-        </div>
-      </div>
-    </article>
-  </section>
-</div>
-
-<!-- New notebook dialog -->
-<dialog id="shelfDlg">
-  <form method="dialog" class="dlg">
-    <h2>New notebook</h2>
-    <label>Name<input id="shelfName" required placeholder="e.g. Galatians, Owen reading, Covenant theology"></label>
-    <label>Kind
-      <select id="shelfKind">
-        <option>Book study</option>
-        <option>Word study</option>
-        <option>Topical</option>
-        <option>Reading notes</option>
-        <option>Sermon notes</option>
-        <option>Research</option>
-      </select>
-    </label>
-    <label>Short description<input id="shelfDesc" placeholder="optional"></label>
-    <div class="dlg-actions">
-      <button value="cancel" class="btn ghost">Cancel</button>
-      <button value="ok" class="btn primary">Create</button>
-    </div>
-  </form>
-</dialog>
-
-<!-- Badge from the Field Notes brand -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="seal" viewBox="0 0 160 160">
-    <defs><path id="wwRing" d="M80 80 m-58 0 a58 58 0 1 1 116 0 a58 58 0 1 1 -116 0"/></defs>
-    <circle cx="80" cy="80" r="78" fill="#2F4A3A"/>
-    <circle cx="80" cy="80" r="46" fill="none" stroke="#EFE9DC" stroke-width="1.5"/>
-    <text font-family="Bitter, serif" font-weight="700" font-size="12" letter-spacing="3.2" fill="#EFE9DC"><textPath href="#wwRing" startOffset="0">WORDS WITH WINSTON · EST. 2026 ·</textPath></text>
-    <path d="M80 72 C72 66 62 65 54 66 L54 94 C62 93 72 94 80 100 Z" fill="#EFE9DC"/>
-    <path d="M80 72 C88 66 98 65 106 66 L106 94 C98 93 88 94 80 100 Z" fill="#C9B48F"/>
-    <line x1="80" y1="52" x2="80" y2="66" stroke="#A5532E" stroke-width="3"/>
-    <line x1="74" y1="58" x2="86" y2="58" stroke="#A5532E" stroke-width="3"/>
-  </symbol>
+  <defs>
+    <!-- The Wiebe crest: a shield with a serif W, brass on navy -->
+    <symbol id="crest" viewBox="0 0 100 116">
+      <path d="M50 3 L92 16 V56 C92 84 72 102 50 112 C28 102 8 84 8 56 V16 Z" fill="#13233a" stroke="#d6b26a" stroke-width="3.5"/>
+      <path d="M50 11 L85 22 V56 C85 80 68 95 50 104 C32 95 15 80 15 56 V22 Z" fill="none" stroke="#d6b26a" stroke-width="1" opacity=".55"/>
+      <text x="50" y="74" text-anchor="middle" font-family="Fraunces, Georgia, serif" font-size="54" font-weight="700" fill="#d6b26a">W</text>
+      <path d="M30 86 H70" stroke="#d6b26a" stroke-width="1.5" opacity=".7"/>
+      <circle cx="50" cy="86" r="2.4" fill="#d6b26a"/>
+    </symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></symbol>
+    <symbol id="i-cal" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M8 15h3"/></g></symbol>
+    <symbol id="i-pie" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9v9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/></g></symbol>
+    <symbol id="i-goal" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/></g></symbol>
+    <symbol id="i-bank" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 9.5 12 4l9 5.5M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 20.5h18"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></g></symbol>
+    <symbol id="i-sync" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M20 11a8 8 0 0 0-14.3-4.9L4 8m0-4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16m0 4v-4h-4"/></symbol>
+    <symbol id="i-out" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 16l4-4-4-4M14 12H4"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-left" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M15 6l-6 6 6 6"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M12 5v14M5 12h14"/></symbol>
+  </defs>
 </svg>
 
-<script src="study.js"></script>
+<div id="root"><div class="loading">Loading…</div></div>
+<dialog id="modal" class="modal"></dialog>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script type="module" src="app.js"></script>
 </body>
 </html>

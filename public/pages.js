@@ -1,0 +1,874 @@
+// Every page of the app. Each has render(ctx) -> html and bind(el, ctx) for events.
+import {
+  html, raw, icon, $, $$, api, toast, money, dollars, openForm, confirmBox, download,
+  today, thisMonth, addMonths, daysIn, monthName, shortDate, longDate, ordinal, ago, parseDate,
+} from './lib.js';
+import { lineChart, barChart } from './charts.js';
+
+const BLUE = '#257de0', ORANGE = '#f47230', GRAY = '#9aa1ab';
+
+// ---------- shared bits ----------
+export const greeting = () => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; };
+export const catLabel = (c) => (c ? `${c.icon} ${c.name}` : 'Uncategorized');
+export const catOptions = (data, selected, { blank = 'Uncategorized' } = {}) => {
+  const groups = [['expense', 'Spending'], ['income', 'Income'], ['transfer', 'Not spending']];
+  return html`<option value="">${blank}</option>${groups.map(([k, label]) => html`<optgroup label="${label}">${data.categories.filter((c) => c.kind === k).map((c) => html`<option value="${c.id}" ${c.id === selected ? raw('selected') : ''}>${c.icon} ${c.name}</option>`)}</optgroup>`)}`;
+};
+const catSelectOptions = (data) => [['', 'Uncategorized'], ...data.categories.map((c) => [c.id, `${c.icon} ${c.name}`])];
+export const accountName = (data, id) => data.accounts.find((a) => a.id === id)?.name || '';
+export const normalize = (s) => String(s).toLowerCase().replace(/[#*]?\d[\d\-/.]{2,}/g, '').replace(/\s+/g, ' ').trim();
+export const pct = (a, b) => (b > 0 ? Math.min(100, Math.max(0, (a / b) * 100)) : 0);
+
+function monthSwitch(month, id = 'month') {
+  return html`<div class="month-switch" data-month-switch="${id}">
+    <button class="icon-btn" data-step="-1" aria-label="Previous month">${icon('left')}</button>
+    <span>${monthName(month)}</span>
+    <button class="icon-btn" data-step="1" aria-label="Next month">${icon('right')}</button>
+  </div>`;
+}
+function bindMonthSwitch(el, get, set, rerender) {
+  $$('[data-month-switch] [data-step]', el).forEach((b) => b.addEventListener('click', () => { set(addMonths(get(), Number(b.dataset.step))); rerender(); }));
+}
+const rerenderPage = (name, ctx) => () => { const el = $('#page'); el.innerHTML = PAGES[name].render(ctx).s; PAGES[name].bind(el, ctx); };
+
+// ---------- bills (used on Dashboard and Bills) ----------
+export function halfCard(ctx, month, which, { compact = false } = {}) {
+  const { calc } = ctx;
+  const s = calc.halfSummary(month, which);
+  const isNow = month === thisMonth() && calc.currentHalf() === which;
+  const end = daysIn(month);
+  const short = monthName(month, { month: 'short' });
+  const range = which === 1 ? `${short} 1st – 15th` : `${short} 16th – ${ordinal(end)}`;
+  const leftover = s.income - s.total;
+  const list = compact ? s.bills : s.bills;
+  return html`
+  <section class="card half ${isNow ? 'now' : ''}">
+    ${isNow ? html`<span class="ribbon">NOW</span>` : ''}
+    <div class="eyebrow">${which === 1 ? 'First half' : 'Second half'}</div>
+    <div class="range">${range}</div>
+    <div class="left-label">Left to pay</div>
+    <div class="left ${s.left === 0 && s.total > 0 ? 'zero' : ''}">${s.total > 0 && s.left === 0 ? 'All paid ✓' : money(s.left)}</div>
+    <div class="sums"><span>Bills <b>${money(s.total)}</b></span><span>Paid <b>${money(s.paid)}</b></span><span>${s.bills.length} bill${s.bills.length === 1 ? '' : 's'}</span></div>
+    <div class="progress ${s.total && s.paid >= s.total ? 'good' : ''}" title="${Math.round(pct(s.paid, s.total))}% paid"><span style="width:${pct(s.paid, s.total)}%"></span></div>
+    <div style="height:12px"></div>
+    ${s.income ? html`<div class="plan"><span>Paycheck <b>${money(s.income)}</b> − bills <b>${money(s.total)}</b></span><span>= <b class="${leftover >= 0 ? 'pos' : 'neg'}">${money(leftover)}</b> ${leftover >= 0 ? 'to spend & save' : 'short'}</span></div>` : ''}
+    ${list.length ? html`<ul class="bills">${list.map((b) => billRow(ctx, b, month))}</ul>`
+      : html`<div class="empty">No bills due ${which === 1 ? '1st–15th' : 'after the 15th'} yet.<br><button class="btn small" data-add-bill="${which}">${icon('plus', 14)} Add a bill</button></div>`}
+  </section>`;
+}
+export function billRow(ctx, b, month) {
+  const { calc, data } = ctx;
+  const st = calc.billStatus(b, month);
+  const due = parseDate(calc.dueDate(b, month));
+  const cat = calc.catById.get(b.category_id);
+  const sub = st.key === 'paid'
+    ? `Paid ${shortDate(st.p.paid_on)}${st.p.paid_by_name ? ' by ' + st.p.paid_by_name : st.p.txn_id ? ' · matched from bank' : ''}`
+    : [cat?.name, b.notes].filter(Boolean).join(' · ');
+  return html`<li class="bill ${st.key === 'paid' ? 'paid' : ''}">
+    <button class="tick ${st.key === 'paid' ? 'on' : ''}" data-pay="${b.id}" data-month="${month}" aria-label="${st.key === 'paid' ? 'Mark unpaid' : 'Mark paid'}: ${b.name}" title="${st.key === 'paid' ? 'Mark unpaid' : 'Mark paid'}"></button>
+    <div class="due"><b>${due.getDate()}</b><small>${due.toLocaleDateString('en-US', { weekday: 'short' })}</small></div>
+    <div class="bname"><a href="#" data-edit-bill="${b.id}" style="color:inherit;text-decoration:none">${b.name}</a>
+      ${b.autopay ? html`<span class="pill auto">Autopay</span>` : ''}
+      ${st.key === 'late' ? html`<span class="pill late">⚠ Past due</span>` : st.key === 'soon' ? html`<span class="pill soon">⏰ ${st.label}</span>` : ''}
+      ${sub ? html`<small>${sub}</small>` : ''}</div>
+    <div class="bamt">${money(st.p ? st.p.amount : b.amount)}</div>
+  </li>`;
+}
+export function billForm(ctx, bill, presetHalf) {
+  const { data, refresh } = ctx;
+  openForm({
+    title: bill ? 'Edit bill' : 'New bill',
+    fields: [
+      { name: 'name', label: 'Bill name', value: bill?.name, required: true, placeholder: 'Mortgage, Electric, Car insurance…' },
+      { name: 'amount', label: 'Amount', type: 'money', value: dollars(bill?.amount), required: true, placeholder: '0.00', half: true },
+      { name: 'due_day', label: 'Due day of month', type: 'number', value: bill?.due_day ?? (presetHalf === 2 ? 20 : 1), required: true, half: true },
+      { name: 'category_id', label: 'Category', type: 'select', value: bill?.category_id ?? '', options: catSelectOptions(data) },
+      { name: 'match_text', label: 'Auto-mark paid when the bank shows… (optional)', value: bill?.match_text, placeholder: 'e.g. GEICO or CITY UTILITIES', hint: 'When a bank charge containing this text posts in the same month, the bill is checked off for you.' },
+      { name: 'notes', label: 'Notes', value: bill?.notes, placeholder: 'Account #, website, who pays it…' },
+      { name: 'autopay', label: 'This bill is on autopay', type: 'checkbox', value: bill?.autopay },
+      ...(bill ? [{ name: 'active', label: 'Active (uncheck to pause without deleting)', type: 'checkbox', value: bill.active }] : []),
+    ],
+    hint: 'A due day of 31 means the last day of the month.',
+    onSubmit: async (v) => {
+      v.category_id = v.category_id || null;
+      if (!bill) v.active = true;
+      await api(bill ? `/api/bills/${bill.id}` : '/api/bills', { method: bill ? 'PATCH' : 'POST', body: v });
+      toast(bill ? 'Bill updated' : 'Bill added');
+      refresh();
+    },
+    onDelete: bill ? async () => { await api(`/api/bills/${bill.id}`, { method: 'DELETE' }); toast('Bill deleted'); refresh(); } : null,
+  });
+}
+export function bindBills(el, ctx) {
+  $$('[data-pay]', el).forEach((b) => b.addEventListener('click', async () => {
+    const id = Number(b.dataset.pay), month = b.dataset.month;
+    const bill = ctx.data.bills.find((x) => x.id === id);
+    const paid = ctx.calc.payment(bill, month);
+    b.classList.toggle('on');
+    try {
+      if (paid) await api(`/api/bills/${id}/pay/${month}`, { method: 'DELETE' });
+      else {
+        const due = ctx.calc.dueDate(bill, month);
+        await api(`/api/bills/${id}/pay`, { method: 'POST', body: { month, paid_on: today() < due ? today() : month === thisMonth() ? today() : due } });
+        toast(`${bill.name} marked paid ✓`);
+      }
+      ctx.refresh();
+    } catch (e) { toast(e.message, true); b.classList.toggle('on'); }
+  }));
+  $$('[data-edit-bill]', el).forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); billForm(ctx, ctx.data.bills.find((x) => x.id === Number(a.dataset.editBill))); }));
+  $$('[data-add-bill]', el).forEach((b) => b.addEventListener('click', () => billForm(ctx, null, Number(b.dataset.addBill))));
+}
+
+// ---------- transaction editing ----------
+export function txnForm(ctx, t) {
+  const { data, refresh } = ctx;
+  const isBank = t && t.source === 'simplefin';
+  const similar = t ? data.transactions.filter((x) => x.id !== t.id && normalize(x.description) === normalize(t.description)).length : 0;
+  const accts = [['', '— No account —'], ...data.accounts.map((a) => [a.id, a.name])];
+  openForm({
+    title: t ? 'Transaction' : 'Add transaction',
+    intro: isBank ? `From ${accountName(data, t.account_id) || 'your bank'}${t.pending ? ' · pending' : ''}. Amount and date come from the bank.` : null,
+    fields: [
+      { name: 'description', label: 'Description', value: t?.description, required: true },
+      ...(isBank ? [] : [
+        { name: 'amount', label: 'Amount (negative = money out)', type: 'money', value: t ? dollars(t.amount) : '-', required: true, half: true },
+        { name: 'date', label: 'Date', type: 'date', value: t?.date || today(), required: true, half: true },
+        ...(t ? [] : [{ name: 'account_id', label: 'Account', type: 'select', value: data.accounts.find((a) => a.type === 'checking')?.id ?? '', options: accts }]),
+      ]),
+      { name: 'category_id', label: 'Category', type: 'select', value: t?.category_id ?? '', options: catSelectOptions(data) },
+      { name: 'notes', label: 'Notes', type: 'textarea', value: t?.notes, placeholder: 'What was this for?' },
+      ...(t && similar ? [{ name: 'applyToSimilar', label: `Also use this category for ${similar} other “${t.description.slice(0, 40)}” transaction${similar === 1 ? '' : 's'}, and future ones`, type: 'checkbox', value: false }] : []),
+    ],
+    onSubmit: async (v) => {
+      v.category_id = v.category_id || null;
+      if (t) {
+        const r = await api(`/api/transactions/${t.id}`, { method: 'PATCH', body: v });
+        toast(r.updated ? `Saved, and updated ${r.updated} similar` : 'Saved');
+      } else {
+        v.account_id = v.account_id || null;
+        await api('/api/transactions', { method: 'POST', body: v });
+        toast('Transaction added');
+      }
+      refresh();
+    },
+    onDelete: t && !isBank ? async () => { await api(`/api/transactions/${t.id}`, { method: 'DELETE' }); toast('Deleted'); refresh(); } : null,
+  });
+}
+
+// ---------- DASHBOARD ----------
+const dashboard = {
+  render(ctx) {
+    const { data, calc } = ctx;
+    const m = thisMonth();
+    const day = Number(today().slice(8, 10));
+    const hasAnything = data.accounts.length || data.transactions.length || data.bills.length;
+    const spent = calc.spendOf(calc.inMonth(m));
+    const lastM = addMonths(m, -1);
+    const lastSameDay = calc.cumulative(lastM, Math.min(day, daysIn(lastM))).at(-1)?.[1] || 0;
+    const diff = spent - lastSameDay;
+    const safe = calc.safeToSpend();
+    const cats = [...calc.byCategory(m).entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+    const recent = calc.counted.slice(0, 8);
+    const s = data.settings;
+    const upcoming = [];
+    for (const mm of [m, addMonths(m, 1)]) for (const b of data.bills) {
+      if (!b.active || calc.payment(b, mm)) continue;
+      const due = calc.dueDate(b, mm);
+      const days = Math.round((parseDate(due) - parseDate(today())) / 864e5);
+      if (days <= 10 && (days >= 0 || mm === m)) upcoming.push({ b, due, days });
+    }
+    upcoming.sort((a, b) => a.due.localeCompare(b.due));
+
+    return html`
+    <div class="page-head">
+      <div><h1>${greeting()}, ${data.me.name}</h1><div class="sub">${longDate(today())}</div></div>
+      <div class="actions">
+        ${s.bank_connected ? html`<span class="sync" title="${s.last_sync_error || ''}">${s.last_sync_error ? html`<span class="dot bad"></span>` : html`<span class="dot good"></span>`} Synced ${s.last_sync_at ? ago(Number(s.last_sync_at)) : 'never'}</span>
+          <button class="btn small" id="syncNow">${icon('sync', 15)} Sync</button>` : ''}
+        <button class="btn primary" id="addTxn">${icon('plus', 16)} Transaction</button>
+      </div>
+    </div>
+
+    ${!hasAnything ? html`
+      <section class="card" style="margin-bottom:18px;border-color:var(--brass)">
+        <div class="card-head"><h2>Let’s get the Wiebe ledger set up</h2></div>
+        <ol class="steps">
+          <li><b>Connect your bank</b> in <a href="#/settings">Settings → Bank connection</a> (or import a CSV on Transactions).</li>
+          <li><b>Add your monthly bills</b> with their due days. They’ll sort into 1st–15th and 16th–31st automatically.</li>
+          <li><b>Enter your paychecks</b> for each half of the month in Settings to see what’s left over.</li>
+          <li><b>Invite your spouse</b> from Settings → People.</li>
+        </ol>
+        <button class="btn gold" data-go="settings">Open Settings</button> <button class="btn" data-add-bill="1">Add a bill</button>
+      </section>` : ''}
+
+    ${calc.uncategorized.length ? html`<div class="nudge">🏷️ <span><b>${calc.uncategorized.length} transaction${calc.uncategorized.length === 1 ? '' : 's'}</b> need a category so the budget stays accurate.</span><button class="btn small" data-go="transactions?unc">Sort them</button></div>` : ''}
+
+    <div class="halves">${halfCard(ctx, m, 1)}${halfCard(ctx, m, 2)}</div>
+
+    <div class="grid g-4 mt">
+      <section class="card stat">
+        <div class="label">Safe to spend <span class="info" title="Checking (available) ${money(safe.checking)} − unpaid bills this half ${money(safe.unpaid)}${safe.cushion ? ' − cushion ' + money(safe.cushion) : ''}">i</span></div>
+        <div class="value" style="color:${safe.value < 0 ? '#b42d2e' : 'var(--navy)'}">${money(safe.value, { whole: true })}</div>
+        <div class="foot">after this half’s unpaid bills</div>
+      </section>
+      <section class="card stat">
+        <div class="label">Spent in ${monthName(m, { month: 'long' })}</div>
+        <div class="value">${money(spent, { whole: true })}</div>
+        <div class="foot">${lastSameDay || spent ? html`<span class="delta ${diff > 0 ? 'bad' : 'good'}">${diff > 0 ? '▲' : '▼'} ${money(Math.abs(diff), { whole: true })}</span> vs. this point last month` : 'No spending yet'}</div>
+      </section>
+      <section class="card stat">
+        <div class="label">Cash on hand</div>
+        <div class="value">${money(calc.cash, { whole: true })}</div>
+        <div class="foot">checking + savings</div>
+      </section>
+      <section class="card stat">
+        <div class="label">Net worth</div>
+        <div class="value">${money(calc.netWorth, { whole: true })}</div>
+        <div class="foot">${calc.debt ? html`${money(calc.debt, { whole: true })} owed on cards & loans` : 'assets minus debts'}</div>
+      </section>
+    </div>
+
+    <div class="grid g-main mt">
+      <section class="card">
+        <div class="card-head"><h2>Spending this month vs. last</h2>
+          <div class="legend"><span><i style="background:${BLUE}"></i>${monthName(m, { month: 'short' })}</span><span><i style="background:${GRAY}"></i>${monthName(lastM, { month: 'short' })}</span></div></div>
+        <div id="cumChart"></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>Where it’s going</h2><a class="meta" href="#/budget">Budget →</a></div>
+        ${cats.length ? html`<div class="catbars">${cats.slice(0, 7).map(([id, v]) => catBar(calc.catById.get(id), v))}</div>
+          ${cats.length > 7 ? html`<p class="hint" style="margin-top:12px">+ ${cats.length - 7} more categories · ${money(cats.slice(7).reduce((s, c) => s + c[1], 0), { whole: true })}</p>` : ''}`
+          : html`<div class="empty">No spending recorded this month yet.</div>`}
+      </section>
+    </div>
+
+    <div class="grid g-main mt">
+      <section class="card">
+        <div class="card-head"><h2>Income vs. spending</h2>
+          <div class="legend"><span><i class="sq" style="background:${BLUE}"></i>Income</span><span><i class="sq" style="background:${ORANGE}"></i>Spending</span></div></div>
+        <div id="trendChart"></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>Recent activity</h2><a class="meta" href="#/transactions">All →</a></div>
+        ${recent.length ? html`<ul class="tx-mini">${recent.map((t) => txMini(ctx, t))}</ul>` : html`<div class="empty">No transactions yet.</div>`}
+      </section>
+    </div>
+
+    <div class="grid g-2 mt">
+      <section class="card">
+        <div class="card-head"><h2>Coming up (next 10 days)</h2><a class="meta" href="#/bills">Bills →</a></div>
+        ${upcoming.length ? html`<ul class="tx-mini">${upcoming.map(({ b, due, days }) => html`
+          <li data-edit-bill="${b.id}"><span class="ico">${calc.catById.get(b.category_id)?.icon || '🧾'}</span>
+            <span class="t"><b>${b.name}${b.autopay ? html` <span class="pill auto">Autopay</span>` : ''}</b><small>${days < 0 ? html`<span style="color:#b42d2e">⚠ ${-days} day${days === -1 ? '' : 's'} past due</span>` : days === 0 ? 'Due today' : days === 1 ? 'Due tomorrow' : `Due ${shortDate(due)} · in ${days} days`}</small></span>
+            <span class="a">${money(b.amount)}</span></li>`)}</ul>`
+          : html`<div class="empty">Nothing due in the next 10 days. 🎉</div>`}
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>Savings goals</h2><a class="meta" href="#/goals">Goals →</a></div>
+        ${data.goals.length ? html`<div class="catbars">${data.goals.slice(0, 4).map((g) => html`
+          <div class="catbar"><span class="cname">${g.icon} ${g.name}</span><span class="cval">${money(g.saved, { whole: true })} <small>of ${money(g.target, { whole: true })}</small></span>
+          <div class="track"><div class="fill" style="width:${pct(g.saved, g.target)}%;background:var(--good)"></div></div></div>`)}</div>`
+          : html`<div class="empty">Save toward something together: an emergency fund, a trip, a car.<br><button class="btn small" data-go="goals">${icon('plus', 14)} Add a goal</button></div>`}
+      </section>
+    </div>`;
+  },
+  bind(el, ctx) {
+    const { calc } = ctx;
+    const m = thisMonth(), lastM = addMonths(m, -1), day = Number(today().slice(8, 10));
+    const xMax = Math.max(daysIn(m), daysIn(lastM));
+    lineChart($('#cumChart', el), {
+      xMax, mark: day,
+      xLabel: (d, long) => (long ? `Day ${d}` : String(d)),
+      series: [
+        { name: monthName(lastM, { month: 'short' }), color: GRAY, points: calc.cumulative(lastM), dashed: true },
+        { name: monthName(m, { month: 'short' }), color: BLUE, points: calc.cumulative(m, day), fill: true },
+      ],
+    });
+    const trend = calc.monthlyTrend(6);
+    barChart($('#trendChart', el), {
+      series: [{ name: 'Income', color: BLUE }, { name: 'Spending', color: ORANGE }],
+      groups: trend.map((t) => ({
+        label: monthName(t.month, { month: 'short' }), title: monthName(t.month),
+        values: [t.income, t.spend], note: `${t.income - t.spend >= 0 ? 'Saved' : 'Overspent'} ${money(Math.abs(t.income - t.spend), { whole: true })}`,
+      })),
+    });
+    bindCommon(el, ctx);
+    $('#addTxn', el).addEventListener('click', () => txnForm(ctx));
+    $('#syncNow', el)?.addEventListener('click', (e) => syncNow(e.currentTarget, ctx));
+  },
+};
+export function catBar(cat, spent) {
+  const budget = cat?.budget || 0;
+  const scaleMax = Math.max(spent, budget);
+  const cls = budget ? (spent > budget ? 'over' : spent > budget * 0.85 ? 'warn' : '') : '';
+  return html`<div class="catbar" title="${catLabel(cat)}: ${money(spent)}${budget ? ` of ${money(budget)} budget` : ''}">
+    <span class="cname">${catLabel(cat)}</span>
+    <span class="cval">${money(spent, { whole: true })}${budget ? html` <small>/ ${money(budget, { whole: true })}</small>` : ''}</span>
+    <div class="track"><div class="fill ${cls}" style="width:${budget ? pct(spent, scaleMax) : 100}%;${budget ? '' : 'opacity:.8'}"></div>${budget && spent > budget ? html`<div class="mark" style="left:calc(${pct(budget, scaleMax)}% - 1px)"></div>` : ''}</div>
+  </div>`;
+}
+export function txMini(ctx, t) {
+  const c = ctx.calc.catById.get(t.category_id);
+  return html`<li data-txn="${t.id}"><span class="ico">${c?.icon || '❔'}</span>
+    <span class="t"><b>${t.description}</b><small>${shortDate(t.date)} · ${c ? c.name : html`<span style="color:var(--brass)">Needs category</span>`}${t.pending ? ' · pending' : ''}</small></span>
+    <span class="a ${t.amount > 0 ? 'in' : ''}">${money(t.amount, { sign: true })}</span></li>`;
+}
+export function bindCommon(el, ctx) {
+  bindBills(el, ctx);
+  $$('[data-go]', el).forEach((b) => b.addEventListener('click', (e) => {
+    e.preventDefault();
+    const [page, flag] = b.dataset.go.split('?');
+    if (flag === 'unc') txState.cat = 'none';
+    ctx.go(page);
+  }));
+  $$('[data-txn]', el).forEach((r) => r.addEventListener('click', (e) => {
+    if (e.target.closest('select')) return;
+    txnForm(ctx, ctx.data.transactions.find((t) => t.id === Number(r.dataset.txn)));
+  }));
+  $$('li[data-edit-bill]', el).forEach((li) => li.addEventListener('click', () => billForm(ctx, ctx.data.bills.find((x) => x.id === Number(li.dataset.editBill)))));
+}
+export async function syncNow(btn, ctx) {
+  btn.disabled = true;
+  btn.querySelector('svg')?.classList.add('spin');
+  try {
+    const r = await api('/api/bank/sync', { method: 'POST' });
+    if (!r.ok) throw new Error(r.error);
+    toast(`Synced ${r.accounts} account${r.accounts === 1 ? '' : 's'} · ${r.added} new transaction${r.added === 1 ? '' : 's'}`);
+    ctx.refresh();
+  } catch (e) { toast(e.message, true); btn.disabled = false; btn.querySelector('svg')?.classList.remove('spin'); }
+}
+
+// ---------- TRANSACTIONS ----------
+export const txState = { q: '', month: '', cat: '', acct: '', limit: 200 };
+const transactions = {
+  render(ctx) {
+    const { data, calc } = ctx;
+    if (!txState.month && txState.cat !== 'none') txState.month = thisMonth();
+    const months = [...new Set(data.transactions.map((t) => t.date.slice(0, 7)))].sort().reverse();
+    if (!months.includes(thisMonth())) months.unshift(thisMonth());
+    const q = txState.q.toLowerCase();
+    const list = data.transactions.filter((t) =>
+      (!txState.month || t.date.startsWith(txState.month)) &&
+      (!txState.cat || (txState.cat === 'none' ? t.category_id === null : String(t.category_id) === txState.cat)) &&
+      (!txState.acct || String(t.account_id) === txState.acct) &&
+      (!q || t.description.toLowerCase().includes(q) || (t.notes || '').toLowerCase().includes(q) || String(Math.abs(t.amount) / 100).includes(q)));
+    const out = -list.filter((t) => calc.isSpend(t)).reduce((s, t) => s + t.amount, 0);
+    const inc = list.filter((t) => calc.isIncome(t)).reduce((s, t) => s + t.amount, 0);
+    const shown = list.slice(0, txState.limit);
+    let lastDate = null;
+    return html`
+    <div class="page-head">
+      <div><h1>Transactions</h1><div class="sub">${list.length} shown · spent ${money(out)} · income ${money(inc)}</div></div>
+      <div class="actions">
+        <button class="btn" id="importCsv">Import CSV</button>
+        <button class="btn primary" id="addTxn">${icon('plus', 16)} Add</button>
+      </div>
+    </div>
+    <section class="card">
+      <div class="toolbar">
+        <input type="search" id="q" placeholder="Search description, notes, amount…" value="${txState.q}">
+        <select id="fMonth"><option value="">All months</option>${months.map((m) => html`<option value="${m}" ${m === txState.month ? raw('selected') : ''}>${monthName(m)}</option>`)}</select>
+        <select id="fCat"><option value="">All categories</option><option value="none" ${txState.cat === 'none' ? raw('selected') : ''}>❔ Needs a category</option>${data.categories.map((c) => html`<option value="${c.id}" ${String(c.id) === txState.cat ? raw('selected') : ''}>${c.icon} ${c.name}</option>`)}</select>
+        ${data.accounts.length > 1 ? html`<select id="fAcct"><option value="">All accounts</option>${data.accounts.map((a) => html`<option value="${a.id}" ${String(a.id) === txState.acct ? raw('selected') : ''}>${a.name}</option>`)}</select>` : ''}
+      </div>
+      ${shown.length ? html`<div class="table-wrap"><table class="tx">
+        <thead><tr><th>Date</th><th>Description</th><th>Category</th><th class="amt">Amount</th></tr></thead>
+        <tbody>${shown.map((t) => {
+          const head = t.date !== lastDate ? html`<tr class="daygroup"><td colspan="4">${longDate(t.date)}</td></tr>` : '';
+          lastDate = t.date;
+          return html`${head}<tr class="row" data-txn="${t.id}">
+            <td class="date">${shortDate(t.date)}</td>
+            <td class="desc">${t.description}<small>${[accountName(data, t.account_id), t.pending ? 'Pending' : '', t.notes, t.created_by_name && t.source === 'manual' ? 'added by ' + t.created_by_name : ''].filter(Boolean).join(' · ')}</small></td>
+            <td><select class="cat ${t.category_id ? '' : 'none'}" data-cat="${t.id}" aria-label="Category">${catOptions(data, t.category_id)}</select></td>
+            <td class="amt ${t.amount > 0 ? 'in' : ''}">${money(t.amount, { sign: true })}</td></tr>`;
+        })}</tbody></table></div>
+        ${list.length > shown.length ? html`<div style="text-align:center;margin-top:14px"><button class="btn" id="more">Show more (${list.length - shown.length} left)</button></div>` : ''}`
+        : html`<div class="empty">${data.transactions.length ? 'Nothing matches these filters.' : 'No transactions yet. Connect your bank in Settings, import a CSV, or add one by hand.'}</div>`}
+    </section>`;
+  },
+  bind(el, ctx) {
+    const re = rerenderPage('transactions', ctx);
+    const q = $('#q', el);
+    let t;
+    q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { txState.q = q.value; re(); const n = $('#q'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); });
+    $('#fMonth', el).addEventListener('change', (e) => { txState.month = e.target.value; re(); });
+    $('#fCat', el).addEventListener('change', (e) => { txState.cat = e.target.value; re(); });
+    $('#fAcct', el)?.addEventListener('change', (e) => { txState.acct = e.target.value; re(); });
+    $('#more', el)?.addEventListener('click', () => { txState.limit += 200; re(); });
+    $('#addTxn', el).addEventListener('click', () => txnForm(ctx));
+    $('#importCsv', el).addEventListener('click', () => csvImport(ctx));
+    $$('select[data-cat]', el).forEach((s) => s.addEventListener('change', async () => {
+      const id = Number(s.dataset.cat);
+      const txn = ctx.data.transactions.find((x) => x.id === id);
+      const catId = s.value ? Number(s.value) : null;
+      const similar = ctx.data.transactions.filter((x) => x.id !== id && x.category_id !== catId && normalize(x.description) === normalize(txn.description)).length;
+      try {
+        let applyToSimilar = false;
+        if (catId && similar) {
+          applyToSimilar = await confirmBox('Apply to similar?', `There ${similar === 1 ? 'is 1 other' : `are ${similar} other`} “${txn.description}” transaction${similar === 1 ? '' : 's'}. Use ${catLabel(ctx.calc.catById.get(catId))} for all of them, and for future ones automatically?`, 'Yes, all of them');
+        }
+        const r = await api(`/api/transactions/${id}`, { method: 'PATCH', body: { category_id: catId, applyToSimilar } });
+        toast(r.updated ? `Updated ${r.updated + 1} transactions` : 'Category saved');
+        ctx.refresh();
+      } catch (e) { toast(e.message, true); }
+    }));
+    bindCommon(el, ctx);
+  },
+};
+
+// CSV import: works with the "Download transactions" file from almost any bank.
+function parseCsv(text) {
+  const rows = [];
+  let row = [], field = '', inQ = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inQ) {
+      if (c === '"' && text[i + 1] === '"') { field += '"'; i++; } else if (c === '"') inQ = false; else field += c;
+    } else if (c === '"') inQ = true;
+    else if (c === ',') { row.push(field); field = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(field); rows.push(row); row = []; field = ''; }
+    else field += c;
+  }
+  if (field || row.length) { row.push(field); rows.push(row); }
+  return rows.filter((r) => r.some((f) => f.trim()));
+}
+function toIsoDate(s) {
+  s = s.trim();
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+  if (m) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
+  return null;
+}
+const num = (s) => { if (!s) return 0; const neg = /^\(.*\)$/.test(s.trim()) || s.includes('-'); const v = parseFloat(s.replace(/[^0-9.]/g, '')); return Number.isFinite(v) ? (neg ? -v : v) : 0; };
+function csvImport(ctx) {
+  const { data, refresh } = ctx;
+  if (!data.accounts.length) {
+    toast('Add an account first (Accounts → Add account) so we know where this file came from.', true);
+    return ctx.go('accounts');
+  }
+  openForm({
+    title: 'Import a bank CSV',
+    intro: 'In your bank’s website, download transactions as CSV, then choose the file here. Duplicates are skipped, so importing an overlapping file is safe.',
+    fields: [
+      { name: 'account_id', label: 'Which account is this from?', type: 'select', value: data.accounts[0].id, options: data.accounts.map((a) => [a.id, a.name]) },
+      { name: 'flip', label: 'My bank lists purchases as positive numbers (flip signs)', type: 'checkbox', value: false },
+    ],
+    extra: html`<label class="field">CSV file<input type="file" id="csvFile" accept=".csv,text/csv"></label><p class="hint" id="csvInfo"></p>`,
+    submitLabel: 'Import',
+    onSubmit: async (v, form) => {
+      const file = $('#csvFile', form).files[0];
+      if (!file) throw new Error('Choose a CSV file.');
+      const rows = parseCsv(await file.text());
+      const headerIdx = rows.findIndex((r) => r.some((f) => /date/i.test(f)));
+      if (headerIdx < 0) throw new Error('Couldn’t find a header row with a “Date” column.');
+      const head = rows[headerIdx].map((h) => h.trim().toLowerCase());
+      const find = (...names) => head.findIndex((h) => names.some((n) => h === n || h.includes(n)));
+      const iDate = find('transaction date', 'posted date', 'posting date', 'date');
+      const iDesc = find('description', 'payee', 'merchant', 'name', 'memo', 'details');
+      const iAmt = head.findIndex((h) => h === 'amount' || h.startsWith('amount'));
+      const iDebit = find('debit', 'withdrawal'), iCredit = find('credit', 'deposit');
+      if (iDate < 0 || iDesc < 0 || (iAmt < 0 && iDebit < 0)) throw new Error('This file needs Date, Description and Amount (or Debit/Credit) columns.');
+      const out = [];
+      for (const r of rows.slice(headerIdx + 1)) {
+        const date = toIsoDate(r[iDate] || '');
+        if (!date) continue;
+        let amount = iAmt >= 0 ? num(r[iAmt]) : num(r[iCredit]) - Math.abs(num(r[iDebit]));
+        if (v.flip) amount = -amount;
+        const description = (r[iDesc] || '').trim();
+        if (amount && description) out.push({ date, amount, description });
+      }
+      if (!out.length) throw new Error('No transactions found in that file.');
+      const res = await api('/api/transactions/import', { method: 'POST', body: { account_id: Number(v.account_id), rows: out } });
+      toast(`Imported ${res.added} transaction${res.added === 1 ? '' : 's'}${res.skipped ? ` · ${res.skipped} already there` : ''}`);
+      txState.month = '';
+      refresh();
+    },
+  });
+}
+
+// ---------- BILLS ----------
+const billState = { month: '' };
+const bills = {
+  render(ctx) {
+    const { data, calc } = ctx;
+    const m = billState.month || thisMonth();
+    const a = calc.halfSummary(m, 1), b = calc.halfSummary(m, 2);
+    const total = a.total + b.total, paid = a.paid + b.paid;
+    const auto = data.bills.filter((x) => x.active && x.autopay);
+    const paused = data.bills.filter((x) => !x.active);
+    return html`
+    <div class="page-head">
+      <div><h1>Bills</h1><div class="sub">Split by paycheck: 1st–15th and 16th–end of month</div></div>
+      <div class="actions">${monthSwitch(m)}<button class="btn primary" data-add-bill="1">${icon('plus', 16)} Add bill</button></div>
+    </div>
+    <div class="grid g-4" style="margin-bottom:18px">
+      <section class="card stat"><div class="label">Bills this month</div><div class="value">${money(total, { whole: true })}</div><div class="foot">${a.bills.length + b.bills.length} active bills</div></section>
+      <section class="card stat"><div class="label">Paid</div><div class="value" style="color:var(--good-text)">${money(paid, { whole: true })}</div><div class="foot">${Math.round(pct(paid, total))}% done</div></section>
+      <section class="card stat"><div class="label">Still to pay</div><div class="value">${money(total - paid, { whole: true })}</div><div class="foot">for ${monthName(m, { month: 'long' })}</div></section>
+      <section class="card stat"><div class="label">On autopay</div><div class="value">${auto.length}</div><div class="foot">${money(auto.reduce((s, x) => s + x.amount, 0), { whole: true })} / month runs itself</div></section>
+    </div>
+    <div class="halves">${halfCard(ctx, m, 1)}${halfCard(ctx, m, 2)}</div>
+    ${paused.length ? html`<section class="card mt"><div class="card-head"><h2>Paused bills</h2></div><ul class="tx-mini">${paused.map((x) => html`<li data-edit-bill="${x.id}"><span class="ico">⏸</span><span class="t"><b>${x.name}</b><small>Due the ${ordinal(x.due_day)}</small></span><span class="a">${money(x.amount)}</span></li>`)}</ul></section>` : ''}
+    <p class="hint mt">Tip: check a bill off when you pay it. Give a bill “auto-mark” text (like <b>GEICO</b>) and it checks itself off when the payment shows up from the bank.</p>`;
+  },
+  bind(el, ctx) {
+    bindMonthSwitch(el, () => billState.month || thisMonth(), (v) => { billState.month = v; }, rerenderPage('bills', ctx));
+    bindCommon(el, ctx);
+  },
+};
+
+// ---------- BUDGET ----------
+const budgetState = { month: '' };
+const budget = {
+  render(ctx) {
+    const { data, calc } = ctx;
+    const m = budgetState.month || thisMonth();
+    const spentBy = calc.byCategory(m);
+    const cats = data.categories.filter((c) => c.kind === 'expense');
+    const totalBudget = cats.reduce((s, c) => s + c.budget, 0);
+    const totalSpent = [...spentBy.values()].reduce((s, v) => s + v, 0);
+    const isCur = m === thisMonth();
+    const dayFrac = isCur ? Number(today().slice(8, 10)) / daysIn(m) : 1;
+    const unc = spentBy.get(0) || 0;
+    return html`
+    <div class="page-head">
+      <div><h1>Budget</h1><div class="sub">Monthly spending limits by category</div></div>
+      <div class="actions">${monthSwitch(m)}<button class="btn" id="suggest" title="Fill in budgets from your average spending over the last 3 months">✨ Suggest from history</button></div>
+    </div>
+    <div class="grid g-3" style="margin-bottom:18px">
+      <section class="card stat"><div class="label">Budgeted</div><div class="value">${money(totalBudget, { whole: true })}</div><div class="foot">per month</div></section>
+      <section class="card stat"><div class="label">Spent in ${monthName(m, { month: 'long' })}</div><div class="value">${money(totalSpent, { whole: true })}</div>
+        <div class="foot">${totalBudget ? html`${Math.round((totalSpent / totalBudget) * 100)}% of budget${isCur ? ` · ${Math.round(dayFrac * 100)}% of the month gone` : ''}` : 'Set budgets below'}</div></section>
+      <section class="card stat"><div class="label">${totalBudget - totalSpent >= 0 ? 'Left to spend' : 'Over budget'}</div><div class="value" style="color:${totalBudget - totalSpent >= 0 ? 'var(--good-text)' : '#b42d2e'}">${money(Math.abs(totalBudget - totalSpent), { whole: true })}</div>
+        <div class="foot">${isCur && totalBudget > totalSpent ? `about ${money((totalBudget - totalSpent) / Math.max(1, daysIn(m) - Number(today().slice(8, 10)) + 1), { whole: true })} a day for the rest of the month` : ''}</div></section>
+    </div>
+    <section class="card">
+      ${cats.map((c) => {
+        const spent = spentBy.get(c.id) || 0;
+        const left = c.budget - spent;
+        const ratio = c.budget ? spent / c.budget : 0;
+        const cls = !c.budget ? '' : ratio > 1 ? 'over' : ratio > Math.max(0.85, dayFrac + 0.1) ? 'warn' : 'good';
+        return html`<div class="budget-row">
+          <div class="bn">${c.icon} ${c.name}</div>
+          <input type="text" inputmode="decimal" data-budget="${c.id}" value="${c.budget ? dollars(c.budget) : ''}" placeholder="No limit" aria-label="Budget for ${c.name}">
+          <div class="bar-cell"><div class="progress ${cls}"><span style="width:${c.budget ? pct(spent, c.budget) : 0}%"></span></div><div class="spent">${money(spent)} spent</div></div>
+          <div class="rem ${left < 0 ? 'over' : ''}">${c.budget ? html`<b>${money(Math.abs(left))}</b>${left < 0 ? 'over' : 'left'}` : html`<span class="hint">—</span>`}</div>
+        </div>`;
+      })}
+      ${unc ? html`<div class="budget-row"><div class="bn">❔ Uncategorized</div><div></div><div class="bar-cell"><div class="spent">${money(unc)} spent · <a href="#" data-go="transactions?unc">categorize these</a></div></div><div></div></div>` : ''}
+    </section>`;
+  },
+  bind(el, ctx) {
+    bindMonthSwitch(el, () => budgetState.month || thisMonth(), (v) => { budgetState.month = v; }, rerenderPage('budget', ctx));
+    $$('[data-budget]', el).forEach((inp) => {
+      const save = async () => {
+        const c = ctx.data.categories.find((x) => x.id === Number(inp.dataset.budget));
+        const v = inp.value.trim();
+        const newCents = v ? Math.round(parseFloat(v.replace(/[$,]/g, '')) * 100) : 0;
+        if (!Number.isFinite(newCents) || newCents === c.budget) return;
+        try { await api(`/api/categories/${c.id}`, { method: 'PATCH', body: { budget: v || 0 } }); toast(`${c.name} budget saved`); ctx.refresh(); } catch (e) { toast(e.message, true); }
+      };
+      inp.addEventListener('change', save);
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') inp.blur(); });
+    });
+    $('#suggest', el).addEventListener('click', async () => {
+      const months = [1, 2, 3].map((i) => addMonths(thisMonth(), -i));
+      const sums = new Map();
+      for (const m of months) for (const [id, v] of ctx.calc.byCategory(m)) sums.set(id, (sums.get(id) || 0) + v);
+      const targets = ctx.data.categories.filter((c) => c.kind === 'expense' && !c.budget && (sums.get(c.id) || 0) > 0);
+      if (!targets.length) return toast('Nothing to suggest: either budgets are set or there isn’t 3 months of history yet.');
+      const ok = await confirmBox('Suggest budgets', `Set ${targets.length} empty budget${targets.length === 1 ? '' : 's'} to your 3-month average, rounded up to the nearest $10? Budgets you already set won’t change.`, 'Fill them in');
+      if (!ok) return;
+      for (const c of targets) await api(`/api/categories/${c.id}`, { method: 'PATCH', body: { budget: Math.ceil(sums.get(c.id) / 3 / 1000) * 10 } });
+      toast('Budgets filled in');
+      ctx.refresh();
+    });
+    bindCommon(el, ctx);
+  },
+};
+
+// ---------- GOALS ----------
+export function goalForm(ctx, g) {
+  openForm({
+    title: g ? 'Edit goal' : 'New savings goal',
+    fields: [
+      { name: 'name', label: 'Goal', value: g?.name, required: true, placeholder: 'Emergency fund, Family trip, New car…' },
+      { name: 'icon', label: 'Emoji', value: g?.icon || '🎯', half: true },
+      { name: 'target_date', label: 'Target date (optional)', type: 'date', value: g?.target_date, half: true },
+      { name: 'target', label: 'Target amount', type: 'money', value: dollars(g?.target), required: true, half: true },
+      { name: 'saved', label: 'Saved so far', type: 'money', value: dollars(g?.saved ?? 0), half: true },
+    ],
+    onSubmit: async (v) => { await api(g ? `/api/goals/${g.id}` : '/api/goals', { method: g ? 'PATCH' : 'POST', body: v }); toast('Goal saved'); ctx.refresh(); },
+    onDelete: g ? async () => { await api(`/api/goals/${g.id}`, { method: 'DELETE' }); toast('Goal removed'); ctx.refresh(); } : null,
+  });
+}
+const goals = {
+  render(ctx) {
+    const { data } = ctx;
+    const total = data.goals.reduce((s, g) => s + g.saved, 0);
+    return html`
+    <div class="page-head">
+      <div><h1>Savings goals</h1><div class="sub">${data.goals.length ? `${money(total, { whole: true })} saved across ${data.goals.length} goal${data.goals.length === 1 ? '' : 's'}` : 'Save toward what matters, together'}</div></div>
+      <div class="actions"><button class="btn primary" id="addGoal">${icon('plus', 16)} New goal</button></div>
+    </div>
+    <div class="grid g-3">
+      ${data.goals.map((g) => {
+        const left = Math.max(0, g.target - g.saved);
+        let pace = '';
+        if (g.target_date && left > 0) {
+          const months = Math.max(1, (parseDate(g.target_date).getFullYear() - new Date().getFullYear()) * 12 + parseDate(g.target_date).getMonth() - new Date().getMonth());
+          pace = `${money(left / months, { whole: true })}/month to hit it by ${shortDate(g.target_date)}`;
+        }
+        return html`<section class="card goal">
+          <div class="gtop"><span class="gico">${g.icon}</span><div><div class="gname">${g.name}</div><div class="gsub">${left ? (pace || `${money(left, { whole: true })} to go`) : '🎉 Goal reached!'}</div></div></div>
+          <div class="progress good"><span style="width:${pct(g.saved, g.target)}%"></span></div>
+          <div class="gamt"><span><b>${money(g.saved, { whole: true })}</b> saved</span><span>${Math.round(pct(g.saved, g.target))}% of ${money(g.target, { whole: true })}</span></div>
+          <div class="gactions"><button class="btn small gold" data-add-goal="${g.id}">${icon('plus', 14)} Add money</button><button class="btn small" data-take-goal="${g.id}">Withdraw</button><button class="btn small ghost" data-edit-goal="${g.id}">Edit</button></div>
+        </section>`;
+      })}
+      <button class="card" id="addGoal2" style="border-style:dashed;cursor:pointer;display:grid;place-items:center;min-height:180px;color:var(--ink-3);font-weight:500">${icon('plus', 22)}<span>New goal</span></button>
+    </div>`;
+  },
+  bind(el, ctx) {
+    $('#addGoal', el).addEventListener('click', () => goalForm(ctx));
+    $('#addGoal2', el).addEventListener('click', () => goalForm(ctx));
+    $$('[data-edit-goal]', el).forEach((b) => b.addEventListener('click', () => goalForm(ctx, ctx.data.goals.find((g) => g.id === Number(b.dataset.editGoal)))));
+    const move = (id, sign) => {
+      const g = ctx.data.goals.find((x) => x.id === id);
+      openForm({
+        title: sign > 0 ? `Add to ${g.name}` : `Withdraw from ${g.name}`,
+        fields: [{ name: 'amount', label: 'Amount', type: 'money', required: true, placeholder: '0.00' }],
+        submitLabel: sign > 0 ? 'Add' : 'Withdraw',
+        onSubmit: async (v) => {
+          const n = parseFloat(v.amount.replace(/[$,]/g, ''));
+          if (!(n > 0)) throw new Error('Enter an amount.');
+          await api(`/api/goals/${id}`, { method: 'PATCH', body: { add: sign * n } });
+          toast(sign > 0 ? `Added ${money(n * 100)} to ${g.name}` : `Withdrew ${money(n * 100)}`);
+          ctx.refresh();
+        },
+      });
+    };
+    $$('[data-add-goal]', el).forEach((b) => b.addEventListener('click', () => move(Number(b.dataset.addGoal), 1)));
+    $$('[data-take-goal]', el).forEach((b) => b.addEventListener('click', () => move(Number(b.dataset.takeGoal), -1)));
+  },
+};
+
+// ---------- ACCOUNTS ----------
+const TYPE_LABEL = { checking: 'Checking', savings: 'Savings', cash: 'Cash', credit: 'Credit cards', loan: 'Loans', investment: 'Investments' };
+export const TYPE_ICON = { checking: '🏦', savings: '🐖', cash: '💵', credit: '💳', loan: '📄', investment: '📈' };
+export function accountForm(ctx, a) {
+  const { data } = ctx;
+  const owners = [['joint', 'Joint'], ...data.users.map((u) => [String(u.id), u.name])];
+  const manual = !a || a.source === 'manual';
+  openForm({
+    title: a ? 'Edit account' : 'Add an account',
+    intro: !a ? 'For accounts your bank connection doesn’t cover, or to import CSVs into. Update its balance whenever you like.' : a.source === 'simplefin' ? `Synced from ${a.org || 'your bank'}. Balance updates automatically.` : null,
+    fields: [
+      { name: 'name', label: 'Name', value: a?.name, required: true, placeholder: 'Joint checking' },
+      { name: 'type', label: 'Type', type: 'select', value: a?.type || 'checking', options: Object.entries(TYPE_LABEL).map(([k, v]) => [k, v.replace(/s$/, '')]), half: true },
+      { name: 'owner', label: 'Whose', type: 'select', value: a?.owner || 'joint', options: owners, half: true },
+      ...(manual ? [{ name: 'balance', label: 'Current balance', type: 'money', value: dollars(a?.balance ?? 0), hint: 'For cards and loans, enter what you owe.' }] : []),
+      ...(a ? [{ name: 'hidden', label: 'Hide this account (leave it out of totals and spending)', type: 'checkbox', value: a.hidden }] : []),
+    ],
+    onSubmit: async (v) => {
+      if (manual && (v.type === 'credit' || v.type === 'loan')) v.balance = -Math.abs(parseFloat(String(v.balance).replace(/[$,]/g, '')) || 0);
+      await api(a ? `/api/accounts/${a.id}` : '/api/accounts', { method: a ? 'PATCH' : 'POST', body: v });
+      toast('Account saved');
+      ctx.refresh();
+    },
+    onDelete: a ? async () => { await api(`/api/accounts/${a.id}`, { method: 'DELETE' }); toast('Account removed'); ctx.refresh(); } : null,
+    deleteLabel: 'Delete account & its transactions',
+  });
+}
+const accounts = {
+  render(ctx) {
+    const { data, calc } = ctx;
+    const owner = (a) => (a.owner === 'joint' ? 'Joint' : data.users.find((u) => String(u.id) === a.owner)?.name || '');
+    return html`
+    <div class="page-head">
+      <div><h1>Accounts</h1><div class="sub">${data.settings.bank_connected ? html`Bank sync on · last ${data.settings.last_sync_at ? ago(Number(data.settings.last_sync_at)) : 'never'}` : html`No bank connected · <a href="#/settings">connect one</a>`}</div></div>
+      <div class="actions">${data.settings.bank_connected ? html`<button class="btn" id="syncNow">${icon('sync', 15)} Sync now</button>` : ''}<button class="btn primary" id="addAcct">${icon('plus', 16)} Add account</button></div>
+    </div>
+    <div class="grid g-4" style="margin-bottom:18px">
+      <section class="card stat"><div class="label">Net worth</div><div class="value">${money(calc.netWorth, { whole: true })}</div></section>
+      <section class="card stat"><div class="label">Cash</div><div class="value">${money(calc.cash, { whole: true })}</div></section>
+      <section class="card stat"><div class="label">Investments</div><div class="value">${money(calc.invest, { whole: true })}</div></section>
+      <section class="card stat"><div class="label">Owed</div><div class="value">${money(calc.debt, { whole: true })}</div></section>
+    </div>
+    ${data.accounts.length ? Object.keys(TYPE_LABEL).filter((t) => data.accounts.some((a) => a.type === t)).map((type) => {
+      const list = data.accounts.filter((a) => a.type === type);
+      const sum = list.filter((a) => !a.hidden).reduce((s, a) => s + a.balance, 0);
+      return html`<section class="card mt"><div class="card-head"><h2>${TYPE_ICON[type]} ${TYPE_LABEL[type]}</h2><span class="meta">${money(type === 'credit' || type === 'loan' ? -Math.abs(sum) : sum)}</span></div>
+        ${list.map((a) => html`<div class="acct ${a.hidden ? 'hidden-acct' : ''}">
+          <span class="aico">${TYPE_ICON[a.type]}</span>
+          <span class="aname">${a.name}<small>${[a.org, owner(a), a.source === 'simplefin' ? 'synced' : 'manual', a.hidden ? 'hidden' : ''].filter(Boolean).join(' · ')}</small></span>
+          <span class="abal">${money(a.type === 'credit' || a.type === 'loan' ? -Math.abs(a.balance) : a.balance)}${a.available !== null && a.available !== a.balance && a.type === 'checking' ? html`<small>${money(a.available)} available</small>` : a.updated_at ? html`<small>updated ${ago(a.updated_at)}</small>` : ''}</span>
+          <button class="btn small ghost" data-edit-acct="${a.id}">Edit</button>
+        </div>`)}</section>`;
+    }) : html`<section class="card"><div class="empty">No accounts yet. Connect your bank in <a href="#/settings">Settings</a>, or add one by hand.</div></section>`}`;
+  },
+  bind(el, ctx) {
+    $('#addAcct', el).addEventListener('click', () => accountForm(ctx));
+    $('#syncNow', el)?.addEventListener('click', (e) => syncNow(e.currentTarget, ctx));
+    $$('[data-edit-acct]', el).forEach((b) => b.addEventListener('click', () => accountForm(ctx, ctx.data.accounts.find((a) => a.id === Number(b.dataset.editAcct)))));
+  },
+};
+
+// ---------- SETTINGS ----------
+const settings = {
+  render(ctx) {
+    const { data } = ctx;
+    const s = data.settings;
+    return html`
+    <div class="page-head"><div><h1>Settings</h1><div class="sub">Household, bank connection and people</div></div></div>
+    <div class="settings-grid">
+      <div class="grid">
+        <section class="card">
+          <div class="card-head"><h2>🏦 Bank connection</h2></div>
+          ${s.bank_connected ? html`
+            <div class="status-line"><span class="dot ${s.last_sync_error ? 'bad' : 'good'}"></span>Connected through SimpleFIN · last sync ${s.last_sync_at ? ago(Number(s.last_sync_at)) : 'never'}</div>
+            ${s.last_sync_error ? html`<p class="hint" style="color:#a42a2b;margin:0 0 12px">${s.last_sync_error}</p>` : ''}
+            <p class="hint" style="margin:0 0 12px">New transactions sync automatically twice a day. Add or remove banks on the SimpleFIN site; they show up here on the next sync.</p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="syncNow">${icon('sync', 15)} Sync now</button><button class="btn danger" id="disconnect">Disconnect</button></div>`
+          : html`
+            <p style="margin:0 0 10px;font-size:14px;color:var(--ink-2)">Banks connect through <b>SimpleFIN Bridge</b>, a read-only service built for personal budgeting apps like this one (about $1.50/month). It can see balances and transactions but can never move money.</p>
+            <ol class="steps">
+              <li>Go to <b>beta-bridge.simplefin.org</b> and create an account.</li>
+              <li>Click <b>Connect an institution</b> and log in to each bank or card you use (checking, savings, credit cards, both of yours).</li>
+              <li>Under <b>Apps</b>, click <b>New connection</b>, name it “Wiebe ledger”, and copy the <b>setup token</b>.</li>
+              <li>Paste it below. We’ll pull the last 90 days right away.</li>
+            </ol>
+            <form id="bankForm" class="code-box"><input type="text" id="sfToken" placeholder="Paste SimpleFIN setup token" autocomplete="off"><button class="btn gold" type="submit">Connect</button></form>
+            <p class="hint" style="margin-top:10px">No bank connection? You can also import CSV files on the Transactions page.</p>`}
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>💵 Paychecks & household</h2></div>
+          <form id="hhForm" class="form-grid">
+            <label class="field">Household name<input type="text" name="household_name" value="${s.household_name || ''}" placeholder="The Wiebes"></label>
+            <div class="form-row">
+              <label class="field">Income, 1st–15th<input type="text" inputmode="decimal" name="income_first" value="${dollars(s.income_first ? Number(s.income_first) : null)}" placeholder="0.00"></label>
+              <label class="field">Income, 16th–31st<input type="text" inputmode="decimal" name="income_second" value="${dollars(s.income_second ? Number(s.income_second) : null)}" placeholder="0.00"></label>
+            </div>
+            <p class="hint">Your combined take-home pay for each half of the month. Shows what’s left after that half’s bills.</p>
+            <label class="field">Cushion to keep in checking<input type="text" inputmode="decimal" name="cushion" value="${dollars(s.cushion ? Number(s.cushion) : null)}" placeholder="0.00"></label>
+            <p class="hint">Subtracted from “Safe to spend” so you never plan down to $0.</p>
+            <div><button class="btn primary" type="submit">Save</button></div>
+          </form>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>🏷️ Categories</h2><button class="btn small" id="addCat">${icon('plus', 14)} Add</button></div>
+          <ul class="mini-list">${data.categories.map((c) => html`<li><span>${c.icon}</span><span class="grow">${c.name} <small class="hint">${c.kind === 'expense' ? '' : c.kind === 'income' ? '· income' : '· not counted as spending'}</small></span><button class="btn small ghost" data-edit-cat="${c.id}">Edit</button></li>`)}</ul>
+        </section>
+      </div>
+
+      <div class="grid">
+        <section class="card">
+          <div class="card-head"><h2>👫 People</h2></div>
+          <ul class="people">${data.users.map((u) => html`<li><span class="avatar" style="background:${u.color}">${u.name.slice(0, 1).toUpperCase()}</span><span>${u.name}${u.id === data.me.id ? ' (you)' : ''}<small>${u.email}</small></span></li>`)}</ul>
+          ${data.users.length < 2 ? html`<p class="hint" style="margin:0 0 10px">Invite your wife so she has her own login. The link works once and expires in 7 days.</p>` : ''}
+          <button class="btn gold" id="invite">Create invite link</button>
+          <div id="inviteOut" class="mt" hidden><div class="code-box"><input type="text" id="inviteUrl" readonly><button class="btn" id="copyInvite">Copy</button></div><p class="hint" style="margin-top:8px">Text or email this link to her. She’ll pick her own password.</p></div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>🙂 Your profile</h2></div>
+          <form id="meForm" class="form-grid">
+            <div class="form-row">
+              <label class="field">Name<input type="text" name="name" value="${data.me.name}"></label>
+              <label class="field">Color<input type="color" name="color" value="${data.me.color}" style="height:42px;padding:4px;border:1px solid var(--line-2);border-radius:10px;width:100%"></label>
+            </div>
+            <div><button class="btn" type="submit">Save profile</button></div>
+          </form>
+          <hr style="border:0;border-top:1px solid var(--line);margin:18px 0">
+          <form id="pwForm" class="form-grid">
+            <label class="field">Current password<input type="password" name="current" autocomplete="current-password"></label>
+            <label class="field">New password (10+ characters)<input type="password" name="next" autocomplete="new-password"></label>
+            <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" type="submit">Change password</button><button class="btn ghost" type="button" id="logoutAll">Sign out on all devices</button></div>
+          </form>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>⚡ Auto-categorize rules</h2><button class="btn small" id="addRule">${icon('plus', 14)} Add</button></div>
+          ${data.rules.length ? html`<ul class="mini-list">${data.rules.map((r) => html`<li><span class="grow">“${r.match_text}” → ${catLabel(ctx.calc.catById.get(r.category_id))}</span><button class="icon-btn" data-del-rule="${r.id}" aria-label="Delete rule">${icon('x', 15)}</button></li>`)}</ul>`
+            : html`<p class="hint" style="margin:0">When a transaction’s description contains some text, give it a category automatically. Rules are also created when you choose “apply to similar”.</p>`}
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>📦 Your data</h2></div>
+          <p class="hint" style="margin:0 0 12px">Download everything (accounts, transactions, bills, goals) as a JSON backup.</p>
+          <button class="btn" id="export">Download backup</button>
+        </section>
+      </div>
+    </div>`;
+  },
+  bind(el, ctx) {
+    const { data, refresh } = ctx;
+    $('#bankForm', el)?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = $('button', e.target);
+      btn.disabled = true; btn.textContent = 'Connecting…';
+      try {
+        const r = await api('/api/bank/connect', { method: 'POST', body: { token: $('#sfToken', el).value } });
+        if (!r.ok) throw new Error(r.error);
+        toast(`Connected! ${r.accounts} accounts · ${r.added} transactions imported`);
+        refresh();
+      } catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = 'Connect'; }
+    });
+    $('#syncNow', el)?.addEventListener('click', (e) => syncNow(e.currentTarget, ctx));
+    $('#disconnect', el)?.addEventListener('click', async () => {
+      if (!(await confirmBox('Disconnect bank?', 'Stops syncing. Accounts and transactions already imported stay. To fully revoke access, also delete the connection on the SimpleFIN site.', 'Disconnect'))) return;
+      await api('/api/bank', { method: 'DELETE' }); toast('Disconnected'); refresh();
+    });
+    $('#hhForm', el).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try { await api('/api/settings', { method: 'PATCH', body: Object.fromEntries(new FormData(e.target)) }); toast('Saved'); refresh(); } catch (err) { toast(err.message, true); }
+    });
+    $('#meForm', el).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try { await api('/api/me', { method: 'PATCH', body: Object.fromEntries(new FormData(e.target)) }); toast('Profile saved'); refresh(); } catch (err) { toast(err.message, true); }
+    });
+    $('#pwForm', el).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try { await api('/api/me/password', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) }); e.target.reset(); toast('Password changed. Other devices were signed out.'); } catch (err) { toast(err.message, true); }
+    });
+    $('#logoutAll', el).addEventListener('click', async () => { await api('/api/auth/logout-everywhere', { method: 'POST' }); location.hash = ''; location.reload(); });
+    $('#invite', el).addEventListener('click', async () => {
+      try {
+        const r = await api('/api/invites', { method: 'POST' });
+        $('#inviteUrl', el).value = r.url; $('#inviteOut', el).hidden = false; $('#inviteUrl', el).select();
+      } catch (err) { toast(err.message, true); }
+    });
+    $('#copyInvite', el).addEventListener('click', async () => { await navigator.clipboard.writeText($('#inviteUrl', el).value); toast('Invite link copied'); });
+    const catForm = (c) => openForm({
+      title: c ? 'Edit category' : 'New category',
+      fields: [
+        { name: 'icon', label: 'Emoji', value: c?.icon || '📌', half: true },
+        { name: 'kind', label: 'Type', type: 'select', value: c?.kind || 'expense', options: [['expense', 'Spending'], ['income', 'Income'], ['transfer', 'Not spending (transfers, card payments)']], half: true },
+        { name: 'name', label: 'Name', value: c?.name, required: true },
+        { name: 'budget', label: 'Monthly budget (optional)', type: 'money', value: c?.budget ? dollars(c.budget) : '' },
+      ],
+      onSubmit: async (v) => { await api(c ? `/api/categories/${c.id}` : '/api/categories', { method: c ? 'PATCH' : 'POST', body: v }); toast('Category saved'); refresh(); },
+      onDelete: c ? async () => { await api(`/api/categories/${c.id}`, { method: 'DELETE' }); toast('Category deleted'); refresh(); } : null,
+    });
+    $('#addCat', el).addEventListener('click', () => catForm());
+    $$('[data-edit-cat]', el).forEach((b) => b.addEventListener('click', () => catForm(data.categories.find((c) => c.id === Number(b.dataset.editCat)))));
+    $('#addRule', el).addEventListener('click', () => openForm({
+      title: 'New rule',
+      fields: [
+        { name: 'match_text', label: 'When the description contains', required: true, placeholder: 'e.g. KROGER' },
+        { name: 'category_id', label: 'Set the category to', type: 'select', options: data.categories.map((c) => [c.id, `${c.icon} ${c.name}`]) },
+      ],
+      onSubmit: async (v) => { const r = await api('/api/rules', { method: 'POST', body: v }); toast(r.updated ? `Rule added · categorized ${r.updated} existing` : 'Rule added'); refresh(); },
+    }));
+    $$('[data-del-rule]', el).forEach((b) => b.addEventListener('click', async () => { await api(`/api/rules/${b.dataset.delRule}`, { method: 'DELETE' }); toast('Rule removed'); refresh(); }));
+    $('#export', el).addEventListener('click', async () => {
+      const d = await api('/api/export');
+      download(`wiebe-budget-backup-${today()}.json`, JSON.stringify(d, null, 2));
+    });
+  },
+};
+
+export const PAGES = { dashboard, transactions, bills, budget, goals, accounts, settings };

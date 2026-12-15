@@ -1,9 +1,23 @@
 {
-  // Cloudflare Worker that serves the site in /public as static files.
+  // Wiebe household budget: a Cloudflare Worker (src/worker.js) for the private API,
+  // static pages in /public, and a D1 database for accounts, transactions and bills.
   "name": "words-with-winston",
+  "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
   "assets": {
     "directory": "./public",
-    "not_found_handling": "single-page-application"
-  }
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "wiebe-budget",
+      "database_id": "b420e143-3173-43af-ab9d-5e6f30e0d9e2"
+    }
+  ],
+  // Pull new bank transactions twice a day (times are UTC).
+  "triggers": { "crons": ["0 12 * * *", "0 23 * * *"] },
+  "observability": { "enabled": true }
 }

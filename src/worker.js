@@ -1,0 +1,472 @@
+// Household budget API. Static pages in /public are served by Cloudflare;
+// every /api/* request comes here first.
+
+import { SCHEMA, SEED, SCHEMA_VERSION } from './schema.js';
+import {
+  hashPassword, safeEqual, passwordProblem, createSession, sessionCookie, currentUser,
+  readCookie, sha256, randomToken, isLocked, recordFailure, clearFailures,
+} from './auth.js';
+import { claimSetupToken, syncBank, getSetting, setSetting, makeCategorizer, matchBills, normalize } from './bank.js';
+
+const MAX_USERS = 4;
+const PUBLIC_SETTINGS = ['household_name', 'income_first', 'income_second', 'cushion', 'timezone', 'last_sync_at', 'last_sync_error', 'start_day'];
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers } });
+const bad = (msg) => { throw new HttpError(400, msg); };
+
+// ---------- input helpers ----------
+const str = (v, max = 200) => (v === undefined || v === null ? null : String(v).trim().slice(0, max));
+const cents = (v) => {
+  if (v === undefined || v === null || v === '') return null;
+  const n = typeof v === 'number' ? v : parseFloat(String(v).replace(/[$,\s]/g, ''));
+  if (!Number.isFinite(n)) bad('Enter a valid dollar amount.');
+  return Math.round(n * 100);
+};
+const int = (v) => (v === undefined || v === null || v === '' ? null : parseInt(v, 10));
+const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+const isMonth = (s) => typeof s === 'string' && /^\d{4}-\d{2}$/.test(s);
+
+// ---------- schema ----------
+let schemaReady = false;
+async function ensureSchema(db) {
+  if (schemaReady) return;
+  let version = 0;
+  try {
+    const row = await db.prepare(`SELECT value FROM settings WHERE key = 'schema_version'`).first();
+    version = row ? Number(row.value) : 0;
+  } catch { version = 0; }
+  if (version < SCHEMA_VERSION) {
+    const stmts = SCHEMA.split(/;\s*\n/).map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s));
+    await db.batch(stmts);
+    const cats = await db.prepare('SELECT COUNT(*) AS n FROM categories').first();
+    if (!cats.n) await db.prepare(SEED.trim().replace(/;$/, '')).run();
+    await setSetting(db, 'schema_version', SCHEMA_VERSION);
+  }
+  schemaReady = true;
+}
+
+// ---------- router ----------
+const routes = [];
+const route = (method, pattern, handler, opts = {}) => {
+  const keys = [];
+  const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '$');
+  routes.push({ method, re, keys, handler, auth: opts.auth !== false });
+};
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    try {
+      if (!env.DB) throw new HttpError(500, 'The database is not connected. See README: add a D1 binding named DB.');
+      await ensureSchema(env.DB);
+      // Simple CSRF guard: browsers can't send this header cross-site without CORS permission.
+      if (request.method !== 'GET' && request.headers.get('X-Requested-With') !== 'fetch') {
+        throw new HttpError(403, 'Missing request header.');
+      }
+      for (const r of routes) {
+        if (r.method !== request.method) continue;
+        const m = url.pathname.match(r.re);
+        if (!m) continue;
+        const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+        const user = await currentUser(env.DB, request);
+        if (r.auth && !user) throw new HttpError(401, 'Please sign in.');
+        let body = {};
+        if (request.method !== 'GET' && request.method !== 'DELETE') {
+          const text = await request.text();
+          if (text.length > 2_000_000) bad('That upload is too large.');
+          try { body = text ? JSON.parse(text) : {}; } catch { bad('Invalid request body.'); }
+        }
+        return await r.handler({ request, env, db: env.DB, url, params, body, user });
+      }
+      throw new HttpError(404, 'Not found.');
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.message }, e.status);
+      console.error(e);
+      return json({ error: 'Something went wrong on the server.' }, 500);
+    }
+  },
+
+  // Cron trigger (see wrangler.jsonc): pull new bank transactions twice a day.
+  async scheduled(event, env, ctx) {
+    if (!env.DB) return;
+    await ensureSchema(env.DB);
+    ctx.waitUntil(syncBank(env).then((r) => console.log('scheduled sync', JSON.stringify(r))));
+  },
+};
+
+// ---------- auth ----------
+const isSecure = (request) => new URL(request.url).protocol === 'https:';
+const clientIp = (request) => request.headers.get('CF-Connecting-IP') || 'local';
+
+route('GET', '/api/auth/status', async ({ db, user }) => {
+  const { n } = await db.prepare('SELECT COUNT(*) AS n FROM users').first();
+  return json({ needsSetup: n === 0, user: user ? { id: user.id, name: user.name, email: user.email } : null });
+}, { auth: false });
+
+route('POST', '/api/auth/register', async ({ db, env, body, request }) => {
+  const name = str(body.name, 60);
+  const email = str(body.email, 200)?.toLowerCase();
+  if (!name) bad('Enter your name.');
+  if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) bad('Enter a valid email address.');
+  const problem = passwordProblem(body.password);
+  if (problem) bad(problem);
+
+  const { n } = await db.prepare('SELECT COUNT(*) AS n FROM users').first();
+  let inviteHash = null;
+  if (n === 0) {
+    // First account. If a SETUP_CODE secret is configured, require it.
+    if (env.SETUP_CODE && !safeEqual(String(body.setupCode || ''), env.SETUP_CODE)) bad('That setup code is not right.');
+  } else {
+    if (n >= MAX_USERS) bad('This household already has the maximum number of people.');
+    inviteHash = await sha256(String(body.invite || ''));
+    const inv = await db.prepare('SELECT * FROM invites WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?')
+      .bind(inviteHash, Date.now()).first();
+    if (!inv) throw new HttpError(403, 'This invite link is invalid or has expired. Ask for a new one.');
+  }
+  if (await db.prepare('SELECT 1 FROM users WHERE email = ?').bind(email).first()) bad('An account with that email already exists.');
+
+  const { hash, salt } = await hashPassword(body.password);
+  const colors = ['#257de0', '#f47230', '#00b894', '#6a4ce2'];
+  const res = await db.prepare('INSERT INTO users (email, name, pw_hash, pw_salt, color, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(email, name, hash, salt, colors[n % colors.length], Date.now()).run();
+  if (inviteHash) await db.prepare('UPDATE invites SET used_at = ? WHERE code_hash = ?').bind(Date.now(), inviteHash).run();
+  const userId = res.meta.last_row_id;
+  if (n === 0 && body.timezone) await setSetting(db, 'timezone', str(body.timezone, 64));
+  const token = await createSession(db, userId);
+  return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie(token, isSecure(request)) });
+}, { auth: false });
+
+route('POST', '/api/auth/login', async ({ db, body, request }) => {
+  const email = str(body.email, 200)?.toLowerCase() || '';
+  const keys = [`email:${email}`, `ip:${clientIp(request)}`];
+  if (await isLocked(db, keys)) throw new HttpError(429, 'Too many tries. Wait 15 minutes and try again.');
+  const u = await db.prepare('SELECT id, pw_hash, pw_salt FROM users WHERE email = ?').bind(email).first();
+  // Hash even when the user doesn't exist so timing doesn't reveal which emails have accounts.
+  const { hash } = await hashPassword(String(body.password || ''), u ? u.pw_salt : '00'.repeat(16));
+  if (!u || !safeEqual(hash, u.pw_hash)) {
+    await recordFailure(db, keys);
+    throw new HttpError(401, 'That email and password don’t match.');
+  }
+  await clearFailures(db, keys);
+  const token = await createSession(db, u.id);
+  return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie(token, isSecure(request)) });
+}, { auth: false });
+
+route('POST', '/api/auth/logout', async ({ db, request }) => {
+  const token = readCookie(request, 'sid');
+  if (token) await db.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256(token)).run();
+  return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie(null, isSecure(request)) });
+}, { auth: false });
+
+route('POST', '/api/auth/logout-everywhere', async ({ db, user, request }) => {
+  await db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id).run();
+  return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie(null, isSecure(request)) });
+});
+
+route('PATCH', '/api/me', async ({ db, user, body }) => {
+  const name = str(body.name, 60);
+  const color = /^#[0-9a-f]{6}$/i.test(body.color || '') ? body.color : null;
+  await db.prepare('UPDATE users SET name = COALESCE(?, name), color = COALESCE(?, color) WHERE id = ?').bind(name || null, color, user.id).run();
+  return json({ ok: true });
+});
+
+route('POST', '/api/me/password', async ({ db, user, body, request }) => {
+  const u = await db.prepare('SELECT pw_hash, pw_salt FROM users WHERE id = ?').bind(user.id).first();
+  const { hash } = await hashPassword(String(body.current || ''), u.pw_salt);
+  if (!safeEqual(hash, u.pw_hash)) bad('Your current password is not right.');
+  const problem = passwordProblem(body.next);
+  if (problem) bad(problem);
+  const next = await hashPassword(body.next);
+  await db.prepare('UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?').bind(next.hash, next.salt, user.id).run();
+  await db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id).run();
+  const token = await createSession(db, user.id);
+  return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie(token, isSecure(request)) });
+});
+
+route('POST', '/api/invites', async ({ db, user, url }) => {
+  const { n } = await db.prepare('SELECT COUNT(*) AS n FROM users').first();
+  if (n >= MAX_USERS) bad('This household already has the maximum number of people.');
+  const code = randomToken(18);
+  await db.prepare('INSERT INTO invites (code_hash, created_by, expires_at) VALUES (?, ?, ?)')
+    .bind(await sha256(code), user.id, Date.now() + 7 * 864e5).run();
+  return json({ code, url: `${url.origin}/#invite=${code}` });
+});
+
+// ---------- everything the app needs, in one request ----------
+route('GET', '/api/data', async ({ db, user, url }) => {
+  const months = Math.min(Math.max(int(url.searchParams.get('months')) || 13, 1), 60);
+  const since = new Date();
+  since.setUTCDate(1);
+  since.setUTCMonth(since.getUTCMonth() - (months - 1));
+  const sinceDate = since.toISOString().slice(0, 10);
+  const [users, accounts, categories, txns, rules, bills, payments, goals, settings] = await db.batch([
+    db.prepare('SELECT id, name, email, color FROM users ORDER BY id'),
+    db.prepare('SELECT * FROM accounts ORDER BY hidden, type, name'),
+    db.prepare('SELECT * FROM categories ORDER BY sort, name'),
+    db.prepare(`SELECT t.*, u.name AS created_by_name FROM transactions t LEFT JOIN users u ON u.id = t.created_by
+                WHERE t.date >= ? ORDER BY t.date DESC, t.id DESC`).bind(sinceDate),
+    db.prepare('SELECT * FROM rules ORDER BY match_text'),
+    db.prepare('SELECT * FROM bills ORDER BY due_day, name'),
+    db.prepare(`SELECT p.*, u.name AS paid_by_name FROM bill_payments p LEFT JOIN users u ON u.id = p.paid_by WHERE p.month >= ?`).bind(sinceDate.slice(0, 7)),
+    db.prepare('SELECT * FROM goals ORDER BY id'),
+    db.prepare('SELECT key, value FROM settings'),
+  ]);
+  const s = Object.fromEntries(settings.results.filter((r) => PUBLIC_SETTINGS.includes(r.key)).map((r) => [r.key, r.value]));
+  s.bank_connected = settings.results.some((r) => r.key === 'simplefin_access');
+  return json({
+    me: { id: user.id, name: user.name, email: user.email, color: user.color },
+    users: users.results, accounts: accounts.results, categories: categories.results,
+    transactions: txns.results, rules: rules.results, bills: bills.results,
+    payments: payments.results, goals: goals.results, settings: s, since: sinceDate,
+  });
+});
+
+route('PATCH', '/api/settings', async ({ db, body }) => {
+  for (const key of ['household_name', 'timezone']) if (key in body) await setSetting(db, key, str(body[key], 80) || null);
+  for (const key of ['income_first', 'income_second', 'cushion']) if (key in body) await setSetting(db, key, cents(body[key]) ?? null);
+  return json({ ok: true });
+});
+
+// ---------- accounts ----------
+const ACCOUNT_TYPES = ['checking', 'savings', 'credit', 'loan', 'investment', 'cash'];
+route('POST', '/api/accounts', async ({ db, body }) => {
+  const name = str(body.name, 80) || bad('Name the account.');
+  const type = ACCOUNT_TYPES.includes(body.type) ? body.type : 'checking';
+  const res = await db.prepare(`INSERT INTO accounts (source, name, org, type, balance, owner, updated_at) VALUES ('manual', ?, ?, ?, ?, ?, ?)`)
+    .bind(name, str(body.org, 80), type, cents(body.balance) ?? 0, str(body.owner, 20) || 'joint', Date.now()).run();
+  return json({ id: res.meta.last_row_id });
+});
+route('PATCH', '/api/accounts/:id', async ({ db, params, body }) => {
+  const a = await db.prepare('SELECT * FROM accounts WHERE id = ?').bind(params.id).first();
+  if (!a) throw new HttpError(404, 'Account not found.');
+  const type = ACCOUNT_TYPES.includes(body.type) ? body.type : a.type;
+  const balance = a.source === 'manual' && 'balance' in body ? cents(body.balance) : a.balance;
+  await db.prepare('UPDATE accounts SET name = ?, type = ?, owner = ?, hidden = ?, balance = ?, updated_at = ? WHERE id = ?')
+    .bind(str(body.name, 80) || a.name, type, str(body.owner, 20) || a.owner, body.hidden ? 1 : 0, balance,
+      a.source === 'manual' && 'balance' in body ? Date.now() : a.updated_at, a.id).run();
+  return json({ ok: true });
+});
+route('DELETE', '/api/accounts/:id', async ({ db, params }) => {
+  await db.batch([
+    db.prepare('DELETE FROM transactions WHERE account_id = ?').bind(params.id),
+    db.prepare('DELETE FROM accounts WHERE id = ?').bind(params.id),
+  ]);
+  return json({ ok: true });
+});
+
+// ---------- categories & rules ----------
+route('POST', '/api/categories', async ({ db, body }) => {
+  const name = str(body.name, 40) || bad('Name the category.');
+  const kind = ['expense', 'income', 'transfer'].includes(body.kind) ? body.kind : 'expense';
+  const res = await db.prepare('INSERT INTO categories (name, icon, kind, budget, sort) VALUES (?, ?, ?, ?, 50)')
+    .bind(name, str(body.icon, 8) || '•', kind, cents(body.budget) ?? 0).run();
+  return json({ id: res.meta.last_row_id });
+});
+route('PATCH', '/api/categories/:id', async ({ db, params, body }) => {
+  const c = await db.prepare('SELECT * FROM categories WHERE id = ?').bind(params.id).first();
+  if (!c) throw new HttpError(404, 'Category not found.');
+  const kind = ['expense', 'income', 'transfer'].includes(body.kind) ? body.kind : c.kind;
+  await db.prepare('UPDATE categories SET name = ?, icon = ?, kind = ?, budget = ? WHERE id = ?')
+    .bind(str(body.name, 40) || c.name, str(body.icon, 8) || c.icon, kind, 'budget' in body ? cents(body.budget) ?? 0 : c.budget, c.id).run();
+  return json({ ok: true });
+});
+route('DELETE', '/api/categories/:id', async ({ db, params }) => {
+  await db.prepare('DELETE FROM categories WHERE id = ?').bind(params.id).run();
+  return json({ ok: true });
+});
+route('POST', '/api/rules', async ({ db, body }) => {
+  const match = str(body.match_text, 80) || bad('Enter the text to match.');
+  const cat = int(body.category_id) || bad('Pick a category.');
+  await db.prepare('INSERT INTO rules (match_text, category_id) VALUES (?, ?)').bind(match, cat).run();
+  // Apply to existing transactions that are uncategorized.
+  const r = await db.prepare(`UPDATE transactions SET category_id = ? WHERE category_id IS NULL AND LOWER(description) LIKE ?`)
+    .bind(cat, `%${match.toLowerCase()}%`).run();
+  return json({ ok: true, updated: r.meta.changes });
+});
+route('DELETE', '/api/rules/:id', async ({ db, params }) => {
+  await db.prepare('DELETE FROM rules WHERE id = ?').bind(params.id).run();
+  return json({ ok: true });
+});
+
+// ---------- transactions ----------
+route('POST', '/api/transactions', async ({ db, user, body }) => {
+  if (!isDate(body.date)) bad('Pick a date.');
+  const amount = cents(body.amount);
+  if (amount === null || amount === 0) bad('Enter an amount.');
+  const description = str(body.description, 200) || bad('Add a description.');
+  const res = await db.prepare(
+    `INSERT INTO transactions (account_id, date, amount, description, category_id, notes, source, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'manual', ?, ?)`
+  ).bind(int(body.account_id), body.date, amount, description, int(body.category_id), str(body.notes, 500), user.id, Date.now()).run();
+  return json({ id: res.meta.last_row_id });
+});
+
+route('PATCH', '/api/transactions/:id', async ({ db, params, body }) => {
+  const t = await db.prepare('SELECT * FROM transactions WHERE id = ?').bind(params.id).first();
+  if (!t) throw new HttpError(404, 'Transaction not found.');
+  const editable = t.source !== 'simplefin';
+  const category = 'category_id' in body ? int(body.category_id) : t.category_id;
+  await db.prepare('UPDATE transactions SET category_id = ?, notes = ?, description = ?, amount = ?, date = ? WHERE id = ?').bind(
+    category,
+    'notes' in body ? str(body.notes, 500) : t.notes,
+    'description' in body ? str(body.description, 200) || t.description : t.description,
+    editable && 'amount' in body ? cents(body.amount) ?? t.amount : t.amount,
+    editable && isDate(body.date) ? body.date : t.date,
+    t.id,
+  ).run();
+  let updated = 0;
+  // "Do this for all of them": recategorize matching transactions and remember it as a rule.
+  if (body.applyToSimilar && category) {
+    const key = normalize(t.description);
+    const all = (await db.prepare('SELECT id, description FROM transactions WHERE id <> ?').bind(t.id).all()).results;
+    const ids = all.filter((x) => normalize(x.description) === key).map((x) => x.id);
+    for (let i = 0; i < ids.length; i += 90) {
+      const chunk = ids.slice(i, i + 90);
+      const r = await db.prepare(`UPDATE transactions SET category_id = ? WHERE id IN (${chunk.map(() => '?').join(',')})`).bind(category, ...chunk).run();
+      updated += r.meta.changes;
+    }
+    if (key.length >= 3 && !(await db.prepare('SELECT 1 FROM rules WHERE LOWER(match_text) = ?').bind(key).first())) {
+      await db.prepare('INSERT INTO rules (match_text, category_id) VALUES (?, ?)').bind(key, category).run();
+    }
+  }
+  return json({ ok: true, updated });
+});
+
+route('DELETE', '/api/transactions/:id', async ({ db, params }) => {
+  const t = await db.prepare('SELECT source FROM transactions WHERE id = ?').bind(params.id).first();
+  if (!t) throw new HttpError(404, 'Transaction not found.');
+  if (t.source === 'simplefin') bad('Bank transactions can’t be deleted; they would come back on the next sync. Categorize it as Transfer to leave it out of spending.');
+  await db.prepare('DELETE FROM transactions WHERE id = ?').bind(params.id).run();
+  return json({ ok: true });
+});
+
+// CSV import: the browser parses the file and sends clean rows.
+route('POST', '/api/transactions/import', async ({ db, user, body }) => {
+  const rows = Array.isArray(body.rows) ? body.rows.slice(0, 5000) : bad('No rows to import.');
+  const accountId = int(body.account_id) || bad('Pick which account this file is from.');
+  if (!(await db.prepare('SELECT 1 FROM accounts WHERE id = ?').bind(accountId).first())) bad('Account not found.');
+  const categorize = await makeCategorizer(db);
+  const seen = new Map();
+  const stmts = [];
+  for (const r of rows) {
+    if (!isDate(r.date)) continue;
+    const amount = cents(r.amount);
+    const description = str(r.description, 200);
+    if (!amount || !description) continue;
+    const base = `${r.date}|${amount}|${description.toLowerCase()}`;
+    const n = (seen.get(base) || 0) + 1; // two identical coffees on one day are both real
+    seen.set(base, n);
+    const extId = 'csv:' + (await sha256(`${base}|${n}`)).slice(0, 24);
+    stmts.push(db.prepare(
+      `INSERT OR IGNORE INTO transactions (account_id, ext_id, date, amount, description, category_id, source, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'csv', ?, ?)`
+    ).bind(accountId, extId, r.date, amount, description, categorize(description, amount), user.id, Date.now()));
+  }
+  let added = 0;
+  for (let i = 0; i < stmts.length; i += 50) {
+    const res = await db.batch(stmts.slice(i, i + 50));
+    added += res.reduce((s, x) => s + (x.meta.changes || 0), 0);
+  }
+  await matchBills(db);
+  return json({ ok: true, added, skipped: stmts.length - added });
+});
+
+// ---------- bills ----------
+const billFields = (body, old = {}) => {
+  const due = 'due_day' in body ? int(body.due_day) : old.due_day;
+  if (!(due >= 1 && due <= 31)) bad('Due day must be 1–31.');
+  const amount = 'amount' in body ? cents(body.amount) : old.amount;
+  if (amount === null || amount === undefined || amount < 0) bad('Enter the bill amount.');
+  return [
+    str(body.name, 80) || old.name || bad('Name the bill.'), amount, due,
+    'category_id' in body ? int(body.category_id) : old.category_id ?? null,
+    'autopay' in body ? (body.autopay ? 1 : 0) : old.autopay ?? 0,
+    'match_text' in body ? str(body.match_text, 80) || null : old.match_text ?? null,
+    'notes' in body ? str(body.notes, 300) || null : old.notes ?? null,
+    'active' in body ? (body.active ? 1 : 0) : old.active ?? 1,
+  ];
+};
+route('POST', '/api/bills', async ({ db, body }) => {
+  const res = await db.prepare('INSERT INTO bills (name, amount, due_day, category_id, autopay, match_text, notes, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(...billFields(body)).run();
+  await matchBills(db);
+  return json({ id: res.meta.last_row_id });
+});
+route('PATCH', '/api/bills/:id', async ({ db, params, body }) => {
+  const b = await db.prepare('SELECT * FROM bills WHERE id = ?').bind(params.id).first();
+  if (!b) throw new HttpError(404, 'Bill not found.');
+  await db.prepare('UPDATE bills SET name = ?, amount = ?, due_day = ?, category_id = ?, autopay = ?, match_text = ?, notes = ?, active = ? WHERE id = ?')
+    .bind(...billFields(body, b), b.id).run();
+  await matchBills(db);
+  return json({ ok: true });
+});
+route('DELETE', '/api/bills/:id', async ({ db, params }) => {
+  await db.prepare('DELETE FROM bills WHERE id = ?').bind(params.id).run();
+  return json({ ok: true });
+});
+route('POST', '/api/bills/:id/pay', async ({ db, user, params, body }) => {
+  const b = await db.prepare('SELECT * FROM bills WHERE id = ?').bind(params.id).first();
+  if (!b) throw new HttpError(404, 'Bill not found.');
+  if (!isMonth(body.month)) bad('Missing month.');
+  const paidOn = isDate(body.paid_on) ? body.paid_on : new Date().toISOString().slice(0, 10);
+  await db.prepare(`INSERT INTO bill_payments (bill_id, month, amount, paid_on, paid_by) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(bill_id, month) DO UPDATE SET amount = excluded.amount, paid_on = excluded.paid_on, paid_by = excluded.paid_by`)
+    .bind(b.id, body.month, cents(body.amount) ?? b.amount, paidOn, user.id).run();
+  return json({ ok: true });
+});
+route('DELETE', '/api/bills/:id/pay/:month', async ({ db, params }) => {
+  await db.prepare('DELETE FROM bill_payments WHERE bill_id = ? AND month = ?').bind(params.id, params.month).run();
+  return json({ ok: true });
+});
+
+// ---------- goals ----------
+route('POST', '/api/goals', async ({ db, body }) => {
+  const name = str(body.name, 60) || bad('Name the goal.');
+  const target = cents(body.target) || bad('Enter a target amount.');
+  const res = await db.prepare('INSERT INTO goals (name, icon, target, saved, target_date) VALUES (?, ?, ?, ?, ?)')
+    .bind(name, str(body.icon, 8) || '🎯', target, cents(body.saved) ?? 0, isDate(body.target_date) ? body.target_date : null).run();
+  return json({ id: res.meta.last_row_id });
+});
+route('PATCH', '/api/goals/:id', async ({ db, params, body }) => {
+  const g = await db.prepare('SELECT * FROM goals WHERE id = ?').bind(params.id).first();
+  if (!g) throw new HttpError(404, 'Goal not found.');
+  const saved = 'add' in body ? Math.max(0, g.saved + (cents(body.add) || 0)) : 'saved' in body ? cents(body.saved) ?? g.saved : g.saved;
+  await db.prepare('UPDATE goals SET name = ?, icon = ?, target = ?, saved = ?, target_date = ? WHERE id = ?').bind(
+    str(body.name, 60) || g.name, str(body.icon, 8) || g.icon, 'target' in body ? cents(body.target) || g.target : g.target, saved,
+    'target_date' in body ? (isDate(body.target_date) ? body.target_date : null) : g.target_date, g.id).run();
+  return json({ ok: true });
+});
+route('DELETE', '/api/goals/:id', async ({ db, params }) => {
+  await db.prepare('DELETE FROM goals WHERE id = ?').bind(params.id).run();
+  return json({ ok: true });
+});
+
+// ---------- bank connection ----------
+route('POST', '/api/bank/connect', async ({ db, env, body }) => {
+  const token = str(body.token, 2000) || bad('Paste your SimpleFIN setup token.');
+  let accessUrl;
+  try { accessUrl = await claimSetupToken(token); } catch (e) { bad(e.message); }
+  await setSetting(db, 'simplefin_access', accessUrl);
+  await setSetting(db, 'last_sync_ok_at', null);
+  const result = await syncBank(env);
+  return json(result);
+});
+route('POST', '/api/bank/sync', async ({ env }) => json(await syncBank(env)));
+route('DELETE', '/api/bank', async ({ db }) => {
+  await setSetting(db, 'simplefin_access', null);
+  await setSetting(db, 'last_sync_ok_at', null);
+  return json({ ok: true });
+});
+
+// ---------- export ----------
+route('GET', '/api/export', async ({ db }) => {
+  const tables = ['accounts', 'categories', 'transactions', 'rules', 'bills', 'bill_payments', 'goals'];
+  const out = { exported_at: new Date().toISOString() };
+  for (const t of tables) out[t] = (await db.prepare(`SELECT * FROM ${t}`).all()).results;
+  return json(out, 200, { 'Content-Disposition': `attachment; filename="budget-export-${out.exported_at.slice(0, 10)}.json"` });
+});

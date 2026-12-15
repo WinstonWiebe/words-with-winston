@@ -90,6 +90,7 @@ export function makeCalc(data) {
   const billTxnIds = new Set(data.payments.map((p) => p.txn_id).filter(Boolean));
   const billMatchers = data.bills.filter((b) => b.active && b.match_text).map((b) => b.match_text.toLowerCase());
   const isBillTxn = (t) => billTxnIds.has(t.id) || billMatchers.some((m) => t.description.toLowerCase().includes(m));
+  const acctType = new Map(data.accounts.map((a) => [a.id, a.type]));
   const halfRange = (month, which) => (which === 1 ? [`${month}-01`, `${month}-15`] : [`${month}-16`, `${month}-${String(daysIn(month)).padStart(2, '0')}`]);
   const halfStart = (month, which) => halfRange(month, which)[0];
 
@@ -111,7 +112,10 @@ export function makeCalc(data) {
   function leftToSpend(month = thisMonth(), which = currentHalf()) {
     const s = halfSummary(month, which);
     const [a, b] = halfRange(month, which);
-    const spent = -counted.filter((t) => t.date >= a && t.date <= b && isSpend(t) && !isBillTxn(t)).reduce((x, t) => x + t.amount, 0);
+    // Money paid straight out of savings (like the mortgage from the Mortgage fund) was already set aside
+    // as a bill, so only checking and credit card spending counts here.
+    const fromSavings = (t) => acctType.get(t.account_id) === 'savings';
+    const spent = -counted.filter((t) => t.date >= a && t.date <= b && isSpend(t) && !isBillTxn(t) && !fromSavings(t)).reduce((x, t) => x + t.amount, 0);
     const fg = featuredGoal();
     const save = fg ? Math.min(fg.perCheck, fg.left) : 0;
     return { income: s.income, bills: s.total, save, spent, left: s.income - s.total - save - spent, range: [a, b], goal: fg };

@@ -24,6 +24,8 @@ const home = {
     const budgetTotal = data.categories.filter((c) => c.kind === 'expense').reduce((s, c) => s + c.budget, 0);
     const end = daysIn(m);
     const rangeLabel = which === 1 ? `${monthName(m, { month: 'short' })} 1–15` : `${monthName(m, { month: 'short' })} 16–${end}`;
+    const nextM = which === 1 ? m : addMonths(m, 1);
+    const nextLabel = which === 1 ? `${monthName(m, { month: 'short' })} 16–${end}` : `${monthName(nextM, { month: 'short' })} 1–15`;
     const unpaid = half.bills.filter((b) => !calc.payment(b, m));
     const cats = [...calc.byCategory(m).entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 4);
     const s = data.settings;
@@ -41,7 +43,9 @@ const home = {
     <div class="m-tiles">
       <a class="m-tile" href="#/bills"><span class="lbl">Left in bills · ${rangeLabel}</span><b>${half.total && !half.left ? 'All paid ✓' : money(half.left, { whole: true })}</b>
         <div class="progress ${half.total && half.paid >= half.total ? 'good' : ''}"><span style="width:${pct(half.paid, half.total)}%"></span></div></a>
-      <a class="m-tile" href="#/bills"><span class="lbl">Next half’s bills</span><b>${money(other.total, { whole: true })}</b><span class="lbl">${other.bills.length} bills${other.income ? ` · ${money(other.income - other.total, { whole: true })} left of pay` : ''}</span></a>
+      <a class="m-tile" href="#/bills"><span class="lbl">Left in bills · ${nextLabel}</span><b>${other.total && !other.left ? 'All paid ✓' : money(other.left, { whole: true })}</b>
+        <div class="progress ${other.total && other.paid >= other.total ? 'good' : ''}"><span style="width:${pct(other.paid, other.total)}%"></span></div>
+        <span class="lbl">of ${money(other.total, { whole: true })} · ${other.bills.length} bills</span></a>
       <a class="m-tile" href="#/budget"><span class="lbl">Spent in ${monthName(m, { month: 'long' })}</span><b>${money(spent, { whole: true })}</b>
         ${budgetTotal ? html`<div class="progress ${spent > budgetTotal ? 'over' : ''}"><span style="width:${pct(spent, budgetTotal)}%"></span></div>` : html`<span class="lbl">no budget set</span>`}</a>
       <a class="m-tile" href="#/accounts"><span class="lbl">Checking after bills</span><b>${money(safe.value, { whole: true })}</b><span class="lbl">${money(calc.cash, { whole: true })} in checking + savings</span></a>

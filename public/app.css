@@ -350,15 +350,19 @@ dialog.modal::backdrop { background: rgba(19, 35, 58, .45); backdrop-filter: blu
   }
   .mobile-top .wordmark { font-size: 19px; }
   .mobile-top .icon-btn { color: #c6cdd8; margin-left: auto; }
+  /* App-style layout: only the middle scrolls, so the tab bar never moves. */
+  html:has(.shell), html:has(.shell) body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+  .shell { display: flex; flex-direction: column; height: 100vh; height: 100dvh; min-height: 0; }
+  .shell > .scroller { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain; }
   .tabbar {
-    display: grid; grid-template-columns: repeat(5, 1fr); position: fixed; bottom: 0; left: 0; right: 0; background: #fff; border-top: 1px solid var(--line);
+    display: grid; grid-template-columns: repeat(5, 1fr); position: relative; flex: none; background: #fff; border-top: 1px solid var(--line);
     z-index: 20; padding-bottom: env(safe-area-inset-bottom);
   }
   .tabbar a { display: grid; justify-items: center; gap: 2px; padding: 8px 0 7px; font-size: 10.5px; color: var(--ink-3); text-decoration: none; font-weight: 500; }
   .tabbar a svg { width: 21px; height: 21px; }
   .tabbar a.active { color: var(--navy); }
   .tabbar a.active svg { color: var(--brass); }
-  main.content { padding: 18px 14px 100px; }
+  main.content { padding: 18px 14px 90px; }
   .page-head h1 { font-size: 26px; }
   .halves, .g-2, .g-3, .settings-grid { grid-template-columns: 1fr; }
   .form-row { grid-template-columns: 1fr; }

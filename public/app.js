@@ -106,7 +106,7 @@ function shell() {
           <button class="icon-btn" id="logout" title="Sign out" aria-label="Sign out">${icon('out')}</button>
         </div>
       </aside>
-      <div>
+      <div class="scroller">
         <header class="mobile-top">${crest(28)}<span class="wordmark">${name}</span></header>
         <main class="content" id="page"></main>
       </div>
@@ -138,10 +138,10 @@ async function load() {
 export async function refresh() {
   try {
     await load();
-    const scroll = window.scrollY;
+    const scroll = scrollPos();
     shell();
     renderPage();
-    window.scrollTo(0, scroll);
+    scrollPos(scroll);
   } catch (e) { toast(e.message, true); }
 }
 
@@ -149,7 +149,17 @@ function route() {
   const h = location.hash;
   if (h.startsWith('#invite=')) return;
   state.page = (h.match(/^#\/(\w+)/) || [])[1] || 'dashboard';
-  if (state.data) { renderPage(); window.scrollTo(0, 0); }
+  if (state.data) { renderPage(); scrollPos(0); }
+}
+
+// On the phone the page scrolls inside .scroller (so the tab bar stays put);
+// on the laptop the window scrolls. Read with no argument, set with one.
+function scrollPos(y) {
+  const el = document.querySelector('.scroller');
+  const inner = el && el.scrollHeight > el.clientHeight;
+  if (y === undefined) return inner ? el.scrollTop : window.scrollY;
+  if (el) el.scrollTop = y;
+  window.scrollTo(0, y);
 }
 
 async function start() {

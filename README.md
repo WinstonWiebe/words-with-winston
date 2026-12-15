@@ -12,3 +12,5 @@ A private landing page for research and Bible notes, in the Field Notes brand
 - Press `/` to search.
 
 Deployed by Cloudflare Workers from this repo (`wrangler.jsonc` → `public/`). To preview locally, serve `public/`; the password check needs https or localhost.
+
+Live at https://wordswithwinston.com

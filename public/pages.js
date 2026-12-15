@@ -75,7 +75,14 @@ export function bindSpotlight(el, ctx) {
   }));
 }
 export function leftLine(l) {
-  return html`Paycheck ${money(l.income, { whole: true })} − bills ${money(l.bills, { whole: true })}${l.save ? html` − goal ${money(l.save, { whole: true })}` : ''} − spent ${money(l.spent, { whole: true })}`;
+  return html`Paycheck ${money(l.income, { whole: true })} − bills ${money(l.bills, { whole: true })}${l.save ? html` − goal ${money(l.save, { whole: true })}` : ''}${l.essentials.map((e) => html` − ${e.cat.name.toLowerCase()} ${money(e.reserve, { whole: true })}`)} − other spending ${money(l.spent, { whole: true })}`;
+}
+// Mini bars: how much of each essential's per-paycheck allowance is used.
+export function essentialBars(l) {
+  if (!l.essentials.length) return '';
+  return html`<div class="ess">${l.essentials.map((e) => html`<div class="ess-row"><span>${e.cat.icon} ${e.cat.name}</span>
+    <span class="ess-num">${money(e.used, { whole: true })} <small>of ${money(e.allow, { whole: true })}</small></span>
+    <div class="progress ${e.used > e.allow ? 'over' : e.used > e.allow * 0.85 ? 'warn' : 'good'}"><span style="width:${pct(e.used, e.allow)}%"></span></div></div>`)}</div>`;
 }
 
 // ---------- bills (used on Dashboard and Bills) ----------
@@ -262,9 +269,10 @@ const dashboard = {
 
     <div class="grid g-4 mt">
       <section class="card stat stat-hero">
-        <div class="label">Left to spend · ${shortDate(lts.range[0])}–${Number(lts.range[1].slice(8))} <span class="info" title="${leftLine(lts).s.replace(/<[^>]+>/g, '')}. Everyday spending only: bill payments aren’t counted twice.">i</span></div>
+        <div class="label">Safe to spend · ${shortDate(lts.range[0])}–${Number(lts.range[1].slice(8))} <span class="info" title="${leftLine(lts).s.replace(/<[^>]+>/g, '')}. Truly free money: bills, goal savings and everyday essentials are already taken out.">i</span></div>
         <div class="value" style="color:${lts.left < 0 ? '#b42d2e' : 'var(--navy)'}">${money(lts.left, { whole: true })}</div>
         <div class="foot">${lts.income ? leftLine(lts) : html`<a href="#/settings">Add your paychecks</a> to see this`}</div>
+        ${essentialBars(lts)}
       </section>
       <section class="card stat">
         <div class="label">Spent in ${monthName(m, { month: 'long' })}</div>
@@ -816,8 +824,18 @@ const settings = {
             </div>
             <p class="hint">Your combined take-home pay for each half of the month. Shows what’s left after that half’s bills.</p>
             <label class="field">Cushion to keep in checking<input type="text" inputmode="decimal" name="cushion" value="${dollars(s.cushion ? Number(s.cushion) : null)}" placeholder="0.00"></label>
-            <p class="hint">Subtracted from “Safe to spend” so you never plan down to $0.</p>
+            <p class="hint">Subtracted from “Checking after bills” so you never plan down to $0.</p>
             <div><button class="btn primary" type="submit">Save</button></div>
+          </form>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>🛒 Everyday essentials</h2></div>
+          <p class="hint" style="margin:0 0 12px">Money set aside every paycheck for things you buy anyway. It’s taken out before “Safe to spend”, so Safe to spend is truly free money.</p>
+          <form id="planForm" class="form-grid">
+            ${Object.entries(ctx.calc.paycheckPlan()).map(([id, v]) => { const c = ctx.calc.catById.get(Number(id)); return c ? html`<div class="plan-row"><span>${c.icon} ${c.name}</span><input type="text" inputmode="decimal" name="${id}" value="${dollars(v)}" aria-label="${c.name} per paycheck"><button type="button" class="icon-btn" data-del-plan="${id}" aria-label="Remove">${icon('x', 15)}</button></div>` : ''; })}
+            <div class="plan-row"><select name="_new"><option value="">+ Add a category…</option>${data.categories.filter((c) => c.kind === 'expense' && c.scope !== 'business' && !(String(c.id) in ctx.calc.paycheckPlan())).map((c) => html`<option value="${c.id}">${c.icon} ${c.name}</option>`)}</select><input type="text" inputmode="decimal" name="_newAmt" placeholder="per paycheck"><span></span></div>
+            <div><button class="btn primary" type="submit">Save essentials</button></div>
           </form>
         </section>
 
@@ -889,6 +907,21 @@ const settings = {
       e.preventDefault();
       try { await api('/api/settings', { method: 'PATCH', body: Object.fromEntries(new FormData(e.target)) }); toast('Saved'); refresh(); } catch (err) { toast(err.message, true); }
     });
+    const savePlan = async (plan) => { await api('/api/settings', { method: 'PATCH', body: { paycheck_plan: plan } }); toast('Essentials saved'); refresh(); };
+    $('#planForm', el).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = Object.fromEntries(new FormData(e.target));
+      const plan = {};
+      for (const [k, v] of Object.entries(f)) if (!k.startsWith('_') && v) plan[k] = v;
+      if (f._new && f._newAmt) plan[f._new] = f._newAmt;
+      try { await savePlan(plan); } catch (err) { toast(err.message, true); }
+    });
+    $$('[data-del-plan]', el).forEach((b) => b.addEventListener('click', async () => {
+      const plan = { ...ctx.calc.paycheckPlan() };
+      delete plan[b.dataset.delPlan];
+      for (const k in plan) plan[k] = plan[k] / 100;
+      try { await savePlan(plan); } catch (err) { toast(err.message, true); }
+    }));
     $('#meForm', el).addEventListener('submit', async (e) => {
       e.preventDefault();
       try { await api('/api/me', { method: 'PATCH', body: Object.fromEntries(new FormData(e.target)) }); toast('Profile saved'); refresh(); } catch (err) { toast(err.message, true); }

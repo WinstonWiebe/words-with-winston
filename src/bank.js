@@ -105,12 +105,21 @@ export async function makeCategorizer(db) {
     for (const [re, id, when] of builtins) if (id && re.test(description) && (!when || when(amount))) return id;
     return null;
   };
+  // Small charges at a gas station are drinks and snacks, not fuel.
+  const gasId = byName('Gas & auto'), snackId = byName('Snacks & drinks');
+  const station = /maverik|casey|quiktrip|\bqt\b|shell|phillips 66|conoco|love's|pilot|cenex|rapid roberts|circle k|hollister food m|qstore|exxon|valero|kum & go|murphy/i;
+  const SNACK_UNDER = 2500;
+  const withSnacks = (description, amount) => {
+    const id = categorize(description, amount);
+    if (snackId && (id === gasId || id === snackId) && station.test(description)) return amount < 0 && -amount < SNACK_UNDER ? snackId : gasId;
+    return id;
+  };
   // A business rule, or a business category, marks the transaction as Golden Doodle business.
-  categorize.isBusiness = (description, categoryId) => {
+  withSnacks.isBusiness = (description, categoryId) => {
     const d = description.toLowerCase();
     return businessCats.has(categoryId) || rules.some((r) => r.business && d.includes(r.match_text.toLowerCase()));
   };
-  return categorize;
+  return withSnacks;
 }
 
 // Strip card numbers, dates and reference codes so repeat merchants match.

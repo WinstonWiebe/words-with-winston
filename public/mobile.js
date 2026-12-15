@@ -4,7 +4,7 @@
 import { html, icon, $, $$, api, toast, money, today, thisMonth, addMonths, daysIn, monthName, shortDate, longDate, ordinal, ago, parseDate } from './lib.js';
 import {
   halfCard, billRow, billForm, bindBills, txnForm, txMini, bindCommon, syncNow, catLabel, pct, txState, greeting, TYPE_ICON,
-  goalSpotlight, bindSpotlight, leftLine, bizName, bizCsv,
+  goalSpotlight, bindSpotlight, leftLine, essentialBars, bizName, bizCsv,
 } from './pages.js';
 
 const desktopNote = (what) => html`<p class="m-note">💻 ${what} on the laptop version.</p>`;
@@ -34,9 +34,10 @@ const home = {
       ${s.bank_connected ? html`<button class="icon-btn" id="syncNow" aria-label="Sync bank" title="Synced ${s.last_sync_at ? ago(Number(s.last_sync_at)) : 'never'}">${icon('sync', 20)}</button>` : ''}</div>
 
     <section class="m-hero">
-      <div class="eyebrow">Left to spend · ${rangeLabel}</div>
+      <div class="eyebrow">Safe to spend · ${rangeLabel}</div>
       <div class="m-big ${lts.left < 0 ? 'neg' : ''}">${money(lts.left, { whole: true })}</div>
       <div class="m-sub">${lts.income ? leftLine(lts) : 'Add your paychecks on the laptop version (Settings) to see this.'}</div>
+      ${essentialBars(lts)}
     </section>
     <div class="m-goal">${goalSpotlight(ctx)}</div>
 

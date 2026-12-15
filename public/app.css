@@ -464,3 +464,16 @@ body.is-mobile .bill .bname { white-space: normal; }
 .m-biz .biz-mark { width: 46px; height: 46px; font-size: 22px; }
 .checklist { margin: 0; padding-left: 18px; font-size: 14px; color: var(--ink-2); display: grid; gap: 8px; }
 .biz-mark { color: var(--brass-2); }
+
+/* everyday essentials */
+.ess { display: grid; gap: 9px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--grid); }
+.ess-row { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; font-size: 13px; }
+.ess-row .progress { grid-column: 1 / -1; height: 6px; }
+.ess-num { font-weight: 600; font-variant-numeric: tabular-nums; }
+.ess-num small { font-weight: 400; color: var(--ink-3); }
+.m-hero .ess { border-top-color: rgba(255, 255, 255, .14); }
+.m-hero .ess-row { color: #dfe5ee; }
+.m-hero .ess-num small { color: #9aa7b8; }
+.m-hero .ess .progress { background: rgba(255, 255, 255, .14); }
+.plan-row { display: grid; grid-template-columns: 1fr 130px 32px; gap: 10px; align-items: center; font-size: 14px; }
+.plan-row input { text-align: right; }

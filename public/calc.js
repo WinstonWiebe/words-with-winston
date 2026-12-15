@@ -109,16 +109,30 @@ export function makeCalc(data) {
     return { goal: g, left, checks, perCheck: checks ? Math.ceil(left / checks) : left };
   }
 
+  function paycheckPlan() {
+    try { return JSON.parse(data.settings.paycheck_plan || '{}'); } catch { return {}; }
+  }
+
   function leftToSpend(month = thisMonth(), which = currentHalf()) {
     const s = halfSummary(month, which);
     const [a, b] = halfRange(month, which);
     // Money paid straight out of savings (like the mortgage from the Mortgage fund) was already set aside
     // as a bill, so only checking and credit card spending counts here.
     const fromSavings = (t) => acctType.get(t.account_id) === 'savings';
-    const spent = -counted.filter((t) => t.date >= a && t.date <= b && isSpend(t) && !isBillTxn(t) && !fromSavings(t)).reduce((x, t) => x + t.amount, 0);
+    const everyday = counted.filter((t) => t.date >= a && t.date <= b && isSpend(t) && !isBillTxn(t) && !fromSavings(t));
+    // Essentials (groceries, gas…) have money set aside each paycheck. Spending on them comes out of that
+    // allowance first; only going over the allowance eats into Safe to spend.
+    const plan = paycheckPlan();
+    const essentials = Object.entries(plan).map(([id, allow]) => {
+      const used = -everyday.filter((t) => t.category_id === Number(id)).reduce((x, t) => x + t.amount, 0);
+      return { cat: catById.get(Number(id)), allow, used, reserve: Math.max(allow, used) };
+    }).filter((e) => e.cat).sort((x, y) => y.allow - x.allow);
+    const reserved = essentials.reduce((x, e) => x + e.reserve, 0);
+    const spent = -everyday.filter((t) => !(t.category_id in plan)).reduce((x, t) => x + t.amount, 0);
     const fg = featuredGoal();
     const save = fg ? Math.min(fg.perCheck, fg.left) : 0;
-    return { income: s.income, bills: s.total, save, spent, left: s.income - s.total - save - spent, range: [a, b], goal: fg };
+    return { income: s.income, bills: s.total, save, essentials, reserved, spent,
+      left: s.income - s.total - save - reserved - spent, range: [a, b], goal: fg };
   }
 
   // ----- Golden Doodle of the Ozarks -----
@@ -147,7 +161,7 @@ export function makeCalc(data) {
 
   return {
     catById, kindOf, isSpend, isIncome, inMonth, spendOf, incomeOf, byCategory, cumulative,
-    dueDate, half, payment, billStatus, halfSummary, currentHalf, halfRange, leftToSpend, featuredGoal, isBillTxn,
+    dueDate, half, payment, billStatus, halfSummary, currentHalf, halfRange, leftToSpend, featuredGoal, paycheckPlan, isBillTxn,
     business, cash, checking, debt, invest, netWorth, safeToSpend, monthlyTrend, uncategorized, counted,
   };
 }

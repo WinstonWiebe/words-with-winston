@@ -133,6 +133,7 @@ export const SEED = `INSERT INTO categories (name, icon, kind, budget, sort) VAL
   ('Entertainment',  '🎬', 'expense', 0, 13),
   ('Travel',         '✈️', 'expense', 0, 14),
   ('Debt payments',  '💳', 'expense', 0, 15),
+  ('Snacks & drinks','🥤', 'expense', 0, 3),
   ('Other',          '📦', 'expense', 0, 99),
   ('Paycheck',       '💵', 'income',  0, 100),
   ('Other income',   '➕', 'income',  0, 101),

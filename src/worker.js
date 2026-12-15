@@ -9,7 +9,7 @@ import {
 import { claimSetupToken, syncBank, getSetting, setSetting, makeCategorizer, matchBills, normalize } from './bank.js';
 
 const MAX_USERS = 4;
-const PUBLIC_SETTINGS = ['business_name', 'household_name', 'income_first', 'income_second', 'cushion', 'timezone', 'last_sync_at', 'last_sync_error', 'start_day'];
+const PUBLIC_SETTINGS = ['paycheck_plan', 'business_name', 'household_name', 'income_first', 'income_second', 'cushion', 'timezone', 'last_sync_at', 'last_sync_error', 'start_day'];
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -234,6 +234,15 @@ route('GET', '/api/data', async ({ db, user, url }) => {
 
 route('PATCH', '/api/settings', async ({ db, body }) => {
   for (const key of ['household_name', 'business_name', 'timezone']) if (key in body) await setSetting(db, key, str(body[key], 80) || null);
+  // Money set aside every paycheck for a category (e.g. groceries, gas): { categoryId: cents }.
+  if ('paycheck_plan' in body) {
+    const plan = {};
+    for (const [k, v] of Object.entries(body.paycheck_plan || {})) {
+      const c = cents(v);
+      if (int(k) > 0 && c > 0) plan[int(k)] = c;
+    }
+    await setSetting(db, 'paycheck_plan', JSON.stringify(plan));
+  }
   for (const key of ['income_first', 'income_second', 'cushion']) if (key in body) await setSetting(db, key, cents(body[key]) ?? null);
   return json({ ok: true });
 });

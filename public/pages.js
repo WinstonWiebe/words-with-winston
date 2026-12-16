@@ -39,10 +39,11 @@ const rerenderPage = (name, ctx) => () => { const el = $('#page'); el.innerHTML 
 
 // ---------- goal spotlight & left to spend (Dashboard and phone Home) ----------
 export function goalSpotlight(ctx) {
-  const fg = ctx.calc.featuredGoal();
-  if (!fg) return '';
-  const { goal: g, left, checks, perCheck, contributed } = fg;
-  return html`<section class="spotlight">
+  return html`${ctx.calc.goalPlans().map((p) => oneSpotlight(p))}`;
+}
+function oneSpotlight(fg) {
+  const { goal: g, left, checks, perCheck, contributed, required } = fg;
+  return html`<section class="spotlight${required ? '' : ' secondary'}">
     <div class="sp-main">
       <div class="eyebrow">Goal · due ${longDate(g.target_date).replace(/^\w+, /, '')}</div>
       <div class="sp-title">${g.icon} ${g.name}</div>
@@ -51,7 +52,7 @@ export function goalSpotlight(ctx) {
     </div>
     <div class="sp-side">
       <div class="sp-per">${money(perCheck, { whole: true })}</div>
-      <div class="sp-sub">to set aside each paycheck<br>${contributed ? html`${money(contributed, { whole: true })} added this paycheck · ` : ''}${checks} paycheck${checks === 1 ? '' : 's'} left</div>
+      <div class="sp-sub">${required ? 'to set aside each paycheck' : 'per paycheck to stay on track'}<br>${contributed ? html`${money(contributed, { whole: true })} added this paycheck · ` : ''}${checks} paycheck${checks === 1 ? '' : 's'} left</div>
       <button class="btn small gold" data-add-goal="${g.id}">${icon('plus', 14)} Add money</button>
     </div>
   </section>`;
@@ -62,7 +63,7 @@ export function bindSpotlight(el, ctx) {
     openForm({
       title: `Add to ${g.name}`,
       intro: 'Record money you moved to savings for this goal.',
-      fields: [{ name: 'amount', label: 'Amount', type: 'money', required: true, value: dollars(ctx.calc.featuredGoal()?.perCheck) }],
+      fields: [{ name: 'amount', label: 'Amount', type: 'money', required: true, value: dollars(ctx.calc.goalPlans().find((p) => p.goal.id === g.id)?.perCheck) }],
       submitLabel: 'Add',
       onSubmit: async (v) => {
         const n = parseFloat(v.amount.replace(/[$,]/g, ''));
@@ -75,7 +76,7 @@ export function bindSpotlight(el, ctx) {
   }));
 }
 export function leftLine(l) {
-  return html`Pay ${money(l.income - l.extra, { whole: true })}${l.expected ? html` <span title="Not in the bank yet; using the usual amount">(${money(l.expected, { whole: true })} expected)</span>` : ''}${l.extra ? html` + bonus ${money(l.extra, { whole: true })}` : ''} − bills ${money(l.bills, { whole: true })}${l.save ? html` − goal ${money(l.save, { whole: true })}` : ''}${l.essentials.map((e) => html` − ${e.cat.name.toLowerCase()} ${money(e.reserve, { whole: true })}`)} − other spending ${money(l.spent, { whole: true })}`;
+  return html`Pay ${money(l.income - l.extra, { whole: true })}${l.expected ? html` <span title="Not in the bank yet; using the usual amount">(${money(l.expected, { whole: true })} expected)</span>` : ''}${l.extra ? html` + bonus ${money(l.extra, { whole: true })}` : ''} − bills ${money(l.bills, { whole: true })}${l.save ? html` − ${l.goals.length > 1 ? 'goals' : 'goal'} ${money(l.save, { whole: true })}` : ''}${l.essentials.map((e) => html` − ${e.cat.name.toLowerCase()} ${money(e.reserve, { whole: true })}`)} − other spending ${money(l.spent, { whole: true })}`;
 }
 // Mini bars: how much of each essential's per-paycheck allowance is used.
 export function essentialBars(l) {
@@ -95,10 +96,11 @@ export function halfCard(ctx, month, which, { compact = false } = {}) {
   const range = `${short} ${calc.halfLabel(month, which).replace('–', ' – ')}`;
   // Set aside the spotlight goal's per-paycheck amount for this half and every half until its deadline.
   const fg = calc.featuredGoal();
+  const plans = calc.goalPlans();
   const start = calc.halfRange(month, which)[0];
   const isCur = start === calc.halfRange(thisMonth(), calc.currentHalf())[0];
   const save = !fg || start < calc.halfRange(thisMonth(), calc.currentHalf())[0] || start >= fg.goal.target_date ? 0
-    : isCur ? Math.max(Math.min(fg.perCheck, fg.leftAtStart), fg.contributed) : fg.perCheck;
+    : isCur ? plans.reduce((x, p) => x + p.reserve, 0) : fg.perCheck;
   const leftover = s.income - s.total - save;
   const list = compact ? s.bills : s.bills;
   return html`
@@ -111,7 +113,7 @@ export function halfCard(ctx, month, which, { compact = false } = {}) {
     <div class="sums"><span>Bills <b>${money(s.total)}</b></span><span>Paid <b>${money(s.paid)}</b></span><span>${s.bills.length} bill${s.bills.length === 1 ? '' : 's'}</span></div>
     <div class="progress ${s.total && s.paid >= s.total ? 'good' : ''}" title="${Math.round(pct(s.paid, s.total))}% paid"><span style="width:${pct(s.paid, s.total)}%"></span></div>
     <div style="height:12px"></div>
-    ${s.income ? html`<div class="plan"><span>Pay <b>${money(s.income - s.extra)}</b>${s.expected ? html` <small>(${money(s.expected, { whole: true })} expected)</small>` : ''}${s.extra ? html` + bonus <b>${money(s.extra)}</b>` : ''} − bills <b>${money(s.total)}</b>${save ? html` − goal <b>${money(save)}</b>` : ''}</span><span>= <b class="${leftover >= 0 ? 'pos' : 'neg'}">${money(leftover)}</b> ${leftover >= 0 ? (save ? 'to spend' : 'to spend & save') : 'short'}</span></div>` : ''}
+    ${s.income ? html`<div class="plan"><span>Pay <b>${money(s.income - s.extra)}</b>${s.expected ? html` <small>(${money(s.expected, { whole: true })} expected)</small>` : ''}${s.extra ? html` + bonus <b>${money(s.extra)}</b>` : ''} − bills <b>${money(s.total)}</b>${save ? html` − ${plans.length > 1 ? 'goals' : 'goal'} <b>${money(save)}</b>` : ''}</span><span>= <b class="${leftover >= 0 ? 'pos' : 'neg'}">${money(leftover)}</b> ${leftover >= 0 ? (save ? 'to spend' : 'to spend & save') : 'short'}</span></div>` : ''}
     ${list.length ? html`<ul class="bills">${list.map((b) => billRow(ctx, b, month))}</ul>`
       : html`<div class="empty">No bills due ${calc.halfLabel(month, which)} yet.<br><button class="btn small" data-add-bill="${which}">${icon('plus', 14)} Add a bill</button></div>`}
   </section>`;

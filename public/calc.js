@@ -151,11 +151,21 @@ export function makeCalc(data) {
   };
   const halfStart = (month, which) => halfRange(month, which)[0];
 
-  // The goal with the nearest deadline that isn't reached yet gets the spotlight.
-  function featuredGoal() {
-    const open = data.goals.filter((g) => g.target_date && g.target_date > today() && (g.saved < g.target || (data.contributions || []).some((c) => c.goal_id === g.id && c.date >= halfRange(thisMonth(), currentHalf())[0]))).sort((a, b) => a.target_date.localeCompare(b.target_date));
-    const g = open[0];
-    if (!g) return null;
+  // Goals with a deadline, nearest first. The first one is the "spotlight" goal: its per-paycheck share is
+  // set aside every paycheck. For the others, only money you actually add is taken out of Safe to spend.
+  function goalPlans() {
+    const start = halfRange(thisMonth(), currentHalf())[0];
+    const open = data.goals.filter((g) => g.target_date && g.target_date > today() && (g.saved < g.target || (data.contributions || []).some((c) => c.goal_id === g.id && c.date >= start))).sort((a, b) => a.target_date.localeCompare(b.target_date));
+    return open.map((g, i) => {
+      const p = planFor(g);
+      p.required = i === 0;
+      // What this paycheck sets aside for the goal.
+      p.reserve = p.required ? Math.max(Math.min(p.perCheck, p.leftAtStart), p.contributed) : Math.max(0, p.contributed);
+      return p;
+    });
+  }
+  const featuredGoal = () => goalPlans()[0] || null;
+  function planFor(g) {
     // Count paychecks (half-months) from the current half up to the deadline.
     let m = thisMonth(), which = currentHalf(), checks = 0;
     while (halfStart(m, which) < g.target_date && checks < 240) {
@@ -192,11 +202,12 @@ export function makeCalc(data) {
     }).filter((e) => e.cat).sort((x, y) => y.allow - x.allow);
     const reserved = essentials.reduce((x, e) => x + e.reserve, 0);
     const spent = -everyday.filter((t) => !(t.category_id in plan)).reduce((x, t) => x + t.amount, 0);
-    const fg = featuredGoal();
-    // This paycheck's goal money: its share, or more if you've already moved more.
-    const save = fg ? Math.max(Math.min(fg.perCheck, fg.leftAtStart), fg.contributed) : 0;
+    // This paycheck's goal money: the spotlight goal's share (or more if you've moved more), plus anything added to other goals.
+    const goals = goalPlans();
+    const fg = goals[0] || null;
+    const save = goals.reduce((x, p) => x + p.reserve, 0);
     return { income: s.income, extra: s.extra, expected: s.expected, pending: s.pending, bills: s.total, save, essentials, reserved, spent,
-      left: s.income - s.total - save - reserved - spent, range: [a, b], goal: fg };
+      left: s.income - s.total - save - reserved - spent, range: [a, b], goal: fg, goals };
   }
 
   // ----- Golden Doodle of the Ozarks -----
@@ -225,7 +236,7 @@ export function makeCalc(data) {
 
   return {
     catById, kindOf, isSpend, isIncome, inMonth, spendOf, incomeOf, byCategory, cumulative,
-    dueDate, half, payment, billStatus, halfSummary, currentHalf, halfRange, halfLabel, split, leftToSpend, featuredGoal, paycheckPlan, isBillTxn,
+    dueDate, half, payment, billStatus, halfSummary, currentHalf, halfRange, halfLabel, split, leftToSpend, featuredGoal, goalPlans, paycheckPlan, isBillTxn,
     business, cash, checking, debt, invest, netWorth, safeToSpend, monthlyTrend, uncategorized, counted,
   };
 }

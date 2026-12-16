@@ -30,8 +30,9 @@ const home = {
     const cats = [...calc.byCategory(m).entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 4);
     const s = data.settings;
     return html`
-    <div class="m-greet"><div><div class="eyebrow">${longDate(today())}</div><h1>${greeting()}, ${data.me.name}</h1></div>
-      ${s.bank_connected ? html`<button class="icon-btn" id="syncNow" aria-label="Sync bank" title="Synced ${s.last_sync_at ? ago(Number(s.last_sync_at)) : 'never'}">${icon('sync', 20)}</button>` : ''}</div>
+    <div class="m-greet"><div><div class="eyebrow">${longDate(today())}</div><h1>${greeting()}, ${data.me.name}</h1>
+      ${s.bank_connected ? html`<div class="meta">Bank checked ${s.last_sync_at ? ago(Number(s.last_sync_at)) : 'never'} · pull down to refresh</div>` : ''}</div>
+      <button class="icon-btn" id="syncNow" aria-label="Refresh" title="Refresh">${icon('sync', 20)}</button></div>
 
     <section class="m-hero">
       <div class="eyebrow">Safe to spend · ${rangeLabel}</div>

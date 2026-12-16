@@ -486,3 +486,9 @@ body.is-mobile .bill .bname { white-space: normal; }
 .m-hero .ess .progress { background: rgba(255, 255, 255, .14); }
 .plan-row { display: grid; grid-template-columns: 1fr 130px 32px; gap: 10px; align-items: center; font-size: 14px; }
 .plan-row input { text-align: right; }
+
+/* pull to refresh (phone) */
+.ptr { height: 0; overflow: hidden; display: grid; place-items: center; color: var(--ink-3); transition: height .15s; }
+.ptr svg { transition: transform .2s; }
+.ptr.ready svg { transform: rotate(180deg); color: var(--brass); }
+.ptr.busy svg { animation: spin 1s linear infinite; color: var(--brass); }

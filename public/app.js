@@ -1,7 +1,7 @@
 // App shell: sign-in screens, navigation and data loading. Pages live in pages.js.
 import { html, raw, icon, crest, $, $$, api, toast } from './lib.js';
 import { makeCalc } from './calc.js';
-import { PAGES } from './pages.js';
+import { PAGES, refreshAll } from './pages.js';
 import { MOBILE, MOBILE_NAV } from './mobile.js';
 
 // Phones get the glanceable app (mobile.js); laptops get the full editor (pages.js).
@@ -115,6 +115,7 @@ function shell() {
       </nav>
     </div>`;
   $('#logout').addEventListener('click', async () => { await api('/api/auth/logout', { method: 'POST' }); location.hash = ''; showLogin(); });
+  pullToRefresh($('.scroller'));
 }
 
 function renderPage() {
@@ -133,6 +134,36 @@ async function load() {
   state.data = await api('/api/data');
   state.calc = makeCalc(state.data);
 }
+
+// Phone: drag down from the top of the page to sync the bank and reload the numbers.
+function pullToRefresh(scroller) {
+  if (!scroller) return;
+  const tip = document.createElement('div');
+  tip.className = 'ptr';
+  tip.innerHTML = icon('sync', 18).s ?? icon('sync', 18);
+  scroller.prepend(tip);
+  let startY = null, dy = 0, busy = false;
+  const reset = () => { startY = null; dy = 0; tip.style.height = '0px'; tip.classList.remove('ready'); };
+  scroller.addEventListener('touchstart', (e) => { if (!busy && isMobile() && scroller.scrollTop <= 0) startY = e.touches[0].clientY; }, { passive: true });
+  scroller.addEventListener('touchmove', (e) => {
+    if (startY === null) return;
+    dy = e.touches[0].clientY - startY;
+    if (dy <= 0 || scroller.scrollTop > 0) { tip.style.height = '0px'; return; }
+    tip.style.height = Math.min(dy * 0.5, 64) + 'px';
+    tip.classList.toggle('ready', dy > 110);
+  }, { passive: true });
+  scroller.addEventListener('touchend', async () => {
+    if (startY === null) return;
+    if (dy <= 110) return reset();
+    busy = true; startY = null; tip.style.height = '48px'; tip.classList.add('busy');
+    try {
+      await refreshAll({ data: state.data, refresh });
+    } catch (err) { toast(err.message, true); }
+    busy = false;
+    const t = $('.ptr'); if (t) { t.style.height = '0px'; t.classList.remove('busy', 'ready'); }
+  });
+}
+window.__ledgerData = () => state.data;
 
 // Reload data and redraw the current page (and the nav badge).
 export async function refresh() {

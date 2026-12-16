@@ -194,6 +194,7 @@ export async function syncBank(env) {
     for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
   }
 
+  await mergeManual(db);
   await matchBills(db);
   const errors = (data.errors || []).join(' ').trim();
   await setSetting(db, 'last_sync_at', now);
@@ -243,4 +244,31 @@ export async function matchBills(db) {
     }
   }
   return marked;
+}
+
+// Something you added by hand (to see it right away) is replaced by the bank's copy once it arrives:
+// same amount, within a few days, in the same account (or no account), and synced after you added it.
+// Your category, business flag and note move to the bank's copy.
+export async function mergeManual(db) {
+  const since = new Date(Date.now() - 45 * 864e5).toISOString().slice(0, 10);
+  const manual = (await db.prepare(
+    `SELECT id, account_id, date, amount, category_id, business, notes, created_at FROM transactions
+     WHERE source = 'manual' AND date >= ? ORDER BY date`).bind(since).all()).results;
+  const claimed = new Set();
+  for (const m of manual) {
+    const cands = (await db.prepare(
+      `SELECT id, date FROM transactions WHERE source = 'simplefin' AND amount = ?
+         AND date BETWEEN date(?, '-3 days') AND date(?, '+7 days')
+         AND (? IS NULL OR account_id = ?) AND created_at >= ?
+       ORDER BY ABS(julianday(date) - julianday(?)), id`
+    ).bind(m.amount, m.date, m.date, m.account_id, m.account_id, m.created_at, m.date).all()).results;
+    const hit = cands.find((c) => !claimed.has(c.id));
+    if (!hit) continue;
+    claimed.add(hit.id);
+    await db.batch([
+      db.prepare(`UPDATE transactions SET category_id = COALESCE(?, category_id), business = MAX(business, ?),
+                  notes = COALESCE(notes, ?) WHERE id = ?`).bind(m.category_id, m.business, m.notes, hit.id),
+      db.prepare('DELETE FROM transactions WHERE id = ?').bind(m.id),
+    ]);
+  }
 }

@@ -395,15 +395,30 @@ export function bindCommon(el, ctx) {
   }));
   $$('li[data-edit-bill]', el).forEach((li) => li.addEventListener('click', () => billForm(ctx, ctx.data.bills.find((x) => x.id === Number(li.dataset.editBill)))));
 }
+// Pull the latest from the bank (if connected), then reload every number on screen.
+export async function refreshAll(ctx) {
+  const before = ctx.data.transactions.filter((t) => !t.pending).length;
+  let note = 'Refreshed';
+  if (ctx.data.settings.bank_connected) {
+    const r = await api('/api/bank/sync', { method: 'POST' });
+    if (!r.ok) throw new Error(r.error);
+  }
+  await ctx.refresh();
+  const data = window.__ledgerData?.() || ctx.data;
+  const after = data.transactions.filter((t) => !t.pending).length;
+  const pend = data.transactions.filter((t) => t.pending).length;
+  if (data.settings.bank_connected) {
+    const n = after - before;
+    note = n > 0 ? `${n} new from the bank` : 'Up to date: nothing new from the bank yet';
+    if (pend) note += ` · ${pend} pending`;
+  }
+  toast(note);
+}
 export async function syncNow(btn, ctx) {
   btn.disabled = true;
   btn.querySelector('svg')?.classList.add('spin');
-  try {
-    const r = await api('/api/bank/sync', { method: 'POST' });
-    if (!r.ok) throw new Error(r.error);
-    toast(`Synced ${r.accounts} account${r.accounts === 1 ? '' : 's'} · ${r.added} new transaction${r.added === 1 ? '' : 's'}`);
-    ctx.refresh();
-  } catch (e) { toast(e.message, true); btn.disabled = false; btn.querySelector('svg')?.classList.remove('spin'); }
+  try { await refreshAll(ctx); } catch (e) { toast(e.message, true); }
+  btn.disabled = false; btn.querySelector('svg')?.classList.remove('spin');
 }
 
 // ---------- TRANSACTIONS ----------

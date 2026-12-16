@@ -165,19 +165,16 @@ function pullToRefresh(scroller) {
 }
 window.__ledgerData = () => state.data;
 
-// The home-screen app can report a short CSS height; size the app to the real screen height instead.
+// Size the app to the window iOS actually draws. iOS can shrink a home-screen app's window after the
+// keyboard opens, so re-measure (and undo any leftover page shift) whenever the keyboard closes.
 function fitHeight() {
-  let h = Math.max(window.innerHeight, document.documentElement.clientHeight);
-  // A home-screen app fills the whole screen, but iOS reports a shorter window, so use the screen itself.
-  const standalone = navigator.standalone || window.matchMedia('(display-mode: standalone)').matches;
-  if (standalone && screen.width && screen.height) {
-    const landscape = window.innerWidth > window.innerHeight;
-    h = Math.max(h, landscape ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height));
-  }
-  document.documentElement.style.setProperty('--app-h', h + 'px');
+  const h = window.visualViewport ? Math.round(window.visualViewport.height) : window.innerHeight;
+  document.documentElement.style.setProperty('--app-h', Math.max(h, window.innerHeight) + 'px');
 }
 fitHeight();
 window.addEventListener('resize', fitHeight);
+window.visualViewport?.addEventListener('resize', fitHeight);
+document.addEventListener('focusout', () => setTimeout(() => { window.scrollTo(0, 0); fitHeight(); }, 120));
 window.addEventListener('orientationchange', () => setTimeout(fitHeight, 300));
 
 // Reload data and redraw the current page (and the nav badge).

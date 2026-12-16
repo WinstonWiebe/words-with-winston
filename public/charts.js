@@ -15,7 +15,7 @@ function tooltipFor(container) {
 }
 
 // series: [{ name, color, points: [[x, y]...], dashed }]; x = day of month.
-export function lineChart(el, { series, xMax, xLabel = (x) => x, height = 220, mark }) {
+export function lineChart(el, { series, xMax, xLabel = (x) => x, height = 220, mark, xTicks }) {
   const W = el.clientWidth || 600, H = height;
   const pad = { l: 52, r: 14, t: 12, b: 26 };
   const iw = W - pad.l - pad.r, ih = H - pad.t - pad.b;
@@ -23,7 +23,7 @@ export function lineChart(el, { series, xMax, xLabel = (x) => x, height = 220, m
   const x = (v) => pad.l + ((v - 1) / Math.max(1, xMax - 1)) * iw;
   const y = (v) => pad.t + ih - (v / yMax) * ih;
   const ticks = [0, yMax / 4, yMax / 2, (3 * yMax) / 4, yMax];
-  const xt = [1, 5, 10, 15, 20, 25, xMax].filter((v, i, a) => v <= xMax && a.indexOf(v) === i && !(v !== xMax && xMax - v < 3));
+  const xt = xTicks || [1, 5, 10, 15, 20, 25, xMax].filter((v, i, a) => v <= xMax && a.indexOf(v) === i && !(v !== xMax && xMax - v < 3));
   let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Spending by day">`;
   for (const t of ticks) svg += `<line class="${t === 0 ? 'baseline' : 'gridline'}" x1="${pad.l}" x2="${W - pad.r}" y1="${y(t)}" y2="${y(t)}"/><text class="tick-label" x="${pad.l - 8}" y="${y(t) + 4}" text-anchor="end">${moneyShort(t)}</text>`;
   for (const t of xt) svg += `<text class="tick-label" x="${x(t)}" y="${H - 6}" text-anchor="middle">${esc(xLabel(t))}</text>`;

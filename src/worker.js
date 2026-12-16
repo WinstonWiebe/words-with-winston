@@ -9,7 +9,7 @@ import {
 import { claimSetupToken, syncBank, getSetting, setSetting, makeCategorizer, matchBills, normalize } from './bank.js';
 
 const MAX_USERS = 4;
-const PUBLIC_SETTINGS = ['split_day', 'paycheck_plan', 'business_name', 'household_name', 'cushion', 'timezone', 'last_sync_at', 'last_sync_error', 'start_day'];
+const PUBLIC_SETTINGS = ['split_day', 'paycheck_plan', 'debt_plan', 'business_name', 'household_name', 'cushion', 'timezone', 'last_sync_at', 'last_sync_error', 'start_day'];
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -239,6 +239,20 @@ route('PATCH', '/api/settings', async ({ db, body }) => {
     const d = int(body.split_day);
     if (!(d >= 2 && d <= 28)) bad('Payday must be between the 2nd and the 28th.');
     await setSetting(db, 'split_day', d);
+  }
+  // Debt payoff plan: APR and minimum per card/loan, debts that aren't connected, extra per month, strategy.
+  if ('debt_plan' in body) {
+    const b = body.debt_plan || {};
+    const num = (v, max) => { const n = Number(v); return Number.isFinite(n) && n >= 0 && n <= max ? Math.round(n * 100) / 100 : null; };
+    const plan = { strategy: b.strategy === 'snowball' ? 'snowball' : 'avalanche', extra: cents(b.extra) ?? 0, accounts: {}, others: [] };
+    for (const [k, v] of Object.entries(b.accounts || {})) {
+      if (int(k) > 0) plan.accounts[int(k)] = { apr: num(v?.apr, 100), min: cents(v?.min) };
+    }
+    for (const o of (Array.isArray(b.others) ? b.others : []).slice(0, 20)) {
+      const name = str(o?.name, 60);
+      if (name) plan.others.push({ id: str(o.id, 20) || Math.random().toString(36).slice(2, 8), name, balance: cents(o.balance) ?? 0, apr: num(o.apr, 100), min: cents(o.min) });
+    }
+    await setSetting(db, 'debt_plan', JSON.stringify(plan));
   }
   // Money set aside every paycheck for a category (e.g. groceries, gas): { categoryId: cents }.
   if ('paycheck_plan' in body) {

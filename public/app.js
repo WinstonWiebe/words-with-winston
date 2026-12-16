@@ -106,8 +106,8 @@ function shell() {
           <button class="icon-btn" id="logout" title="Sign out" aria-label="Sign out">${icon('out')}</button>
         </div>
       </aside>
+      <header class="mobile-top">${crest(28)}<span class="wordmark">${name}</span></header>
       <div class="scroller">
-        <header class="mobile-top">${crest(28)}<span class="wordmark">${name}</span></header>
         <main class="content" id="page"></main>
       </div>
       <nav class="tabbar">

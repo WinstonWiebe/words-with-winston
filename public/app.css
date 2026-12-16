@@ -351,9 +351,11 @@ dialog.modal::backdrop { background: rgba(19, 35, 58, .45); backdrop-filter: blu
   .mobile-top .wordmark { font-size: 19px; }
   .mobile-top .icon-btn { color: #c6cdd8; margin-left: auto; }
   /* App-style layout: only the middle scrolls, so the tab bar never moves. */
-  html:has(.shell), html:has(.shell) body { height: 100%; overflow: hidden; overscroll-behavior: none; }
-  .shell { display: flex; flex-direction: column; height: 100vh; height: 100dvh; min-height: 0; }
-  .shell > .scroller { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain; }
+  /* Pinned to the whole screen (100vh comes up short in home-screen apps). Navy behind the status bar. */
+  html:has(.shell), html:has(.shell) body { height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--navy); }
+  .shell { display: flex; flex-direction: column; position: fixed; inset: 0; min-height: 0; }
+  .shell > .scroller { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain; background: var(--cream); }
+  .shell > .mobile-top { flex: none; position: relative; }
   .tabbar {
     display: grid; grid-template-columns: repeat(5, 1fr); position: relative; flex: none; background: #fff; border-top: 1px solid var(--line);
     z-index: 20; padding-bottom: env(safe-area-inset-bottom);

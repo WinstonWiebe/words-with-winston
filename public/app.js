@@ -167,7 +167,13 @@ window.__ledgerData = () => state.data;
 
 // The home-screen app can report a short CSS height; size the app to the real screen height instead.
 function fitHeight() {
-  const h = Math.max(window.innerHeight, document.documentElement.clientHeight);
+  let h = Math.max(window.innerHeight, document.documentElement.clientHeight);
+  // A home-screen app fills the whole screen, but iOS reports a shorter window, so use the screen itself.
+  const standalone = navigator.standalone || window.matchMedia('(display-mode: standalone)').matches;
+  if (standalone && screen.width && screen.height) {
+    const landscape = window.innerWidth > window.innerHeight;
+    h = Math.max(h, landscape ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height));
+  }
   document.documentElement.style.setProperty('--app-h', h + 'px');
 }
 fitHeight();

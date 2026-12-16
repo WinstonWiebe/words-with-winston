@@ -426,7 +426,12 @@ body.is-mobile .half .left { font-size: 34px; }
 body.is-mobile .tx-mini li { padding: 10px 0; }
 body.is-mobile dialog.modal { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: 20px 20px 0 0; padding-bottom: env(safe-area-inset-bottom); }
 body.is-mobile input, body.is-mobile select, body.is-mobile textarea { font-size: 16px; } /* stops iOS zooming into fields */
-@media (display-mode: standalone) { .mobile-top { padding-top: calc(12px + env(safe-area-inset-top)); } }
+@media (display-mode: standalone) {
+  .mobile-top { padding-top: calc(12px + env(safe-area-inset-top)); }
+  /* iOS already leaves a strip under the home-screen app, so no extra padding below the tabs. */
+  .tabbar { padding-bottom: 4px; }
+  .fab { bottom: 76px; }
+}
 body.is-mobile .bill .bname { white-space: normal; }
 
 /* goal spotlight */

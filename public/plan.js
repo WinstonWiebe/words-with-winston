@@ -222,3 +222,139 @@ export const debt = {
     }));
   },
 };
+
+// ---------- money calendar ----------
+const calState = { month: null, day: null };
+
+// Everything that happens on each day of a month: pay (actual or expected), bills, goal deposits, spending,
+// plus a projected checking balance from today on.
+export function calendarData(ctx, month) {
+  const { data, calc } = ctx;
+  const t = today();
+  const days = new Map();
+  const day = (d) => { if (!days.has(d)) days.set(d, { pay: [], bills: [], goals: [], spent: 0 }); return days.get(d); };
+  // Pay that landed.
+  for (const tx of calc.payTxns) if (tx.date.startsWith(month)) day(tx.date).pay.push({ amount: tx.amount, label: calc.isBonus(tx) ? 'Bonus' : (data.accounts.find((a) => a.id === tx.account_id)?.name || 'Pay').replace(/\s*\(\d+\)$/, ''), expected: false });
+  // Pay still to come, from today through a few months out.
+  const expected = [];
+  let [m, w] = [thisMonth(), calc.currentHalf()];
+  for (let i = 0; i < 12; i++) {
+    for (const p of calc.incomeFor(m, w).pending) expected.push({ ...p, label: (p.account?.name || 'Pay').replace(/\s*\(\d+\)$/, '') });
+    [m, w] = calc.nextHalf(m, w);
+  }
+  for (const p of expected) if (p.date.startsWith(month)) day(p.date).pay.push({ amount: p.amount, label: p.label, expected: true });
+  // Bills.
+  for (const b of data.bills.filter((x) => x.active)) {
+    const d = calc.dueDate(b, month);
+    const paid = calc.payment(b, month);
+    day(d).bills.push({ bill: b, amount: paid ? paid.amount : b.amount, paid: !!paid, late: !paid && d < t });
+  }
+  // Goal deposits.
+  for (const c of data.contributions || []) if (c.date.startsWith(month)) day(c.date).goals.push({ amount: c.amount, goal: data.goals.find((g) => g.id === c.goal_id) });
+  // Everyday spending (not bills, not transfers).
+  for (const tx of calc.counted) if (tx.date.startsWith(month) && tx.date <= t && tx.amount < 0 && calc.kindOf(tx) === 'expense' && !calc.isBillTxn(tx)) day(tx.date).spent -= tx.amount;
+
+  // Projection: checking today, plus expected pay, minus unpaid bills, day by day to the end of this month.
+  const proj = new Map();
+  const end = `${month}-${String(daysIn(month)).padStart(2, '0')}`;
+  if (end >= t) {
+    let bal = calc.checking;
+    let cur = t;
+    // Bills already late count today.
+    for (const mm of [addMonths(thisMonth(), -1), thisMonth()]) for (const b of data.bills.filter((x) => x.active)) {
+      const d = calc.dueDate(b, mm);
+      if (d < t && !calc.payment(b, mm)) bal -= b.amount;
+    }
+    while (cur <= end) {
+      const mm = cur.slice(0, 7);
+      for (const p of expected) if (p.date === cur) bal += p.amount;
+      for (const b of data.bills.filter((x) => x.active)) if (calc.dueDate(b, mm) === cur && !calc.payment(b, mm)) bal -= b.amount;
+      if (mm === month) proj.set(cur, bal);
+      const n = parseDate(cur); n.setDate(n.getDate() + 1); cur = ymd(n);
+    }
+  }
+  return { days, proj, expected };
+}
+
+export const calendar = {
+  render(ctx) {
+    const { data, calc } = ctx;
+    const month = calState.month || thisMonth();
+    const { days, proj } = calendarData(ctx, month);
+    const t = today();
+    const first = parseDate(month + '-01');
+    const lead = first.getDay();
+    const n = daysIn(month);
+    const cushion = Number(data.settings.cushion || 0);
+    const low = [...proj.entries()].filter(([, v]) => v < cushion);
+    const totals = { pay: 0, bills: 0, spent: 0 };
+    for (const d of days.values()) { totals.pay += d.pay.reduce((s, p) => s + p.amount, 0); totals.bills += d.bills.reduce((s, b) => s + b.amount, 0); totals.spent += d.spent; }
+    const cells = [];
+    for (let i = 0; i < lead; i++) cells.push(html`<div class="cal-cell empty"></div>`);
+    for (let i = 1; i <= n; i++) {
+      const d = `${month}-${String(i).padStart(2, '0')}`;
+      const e = days.get(d) || { pay: [], bills: [], goals: [], spent: 0 };
+      const p = proj.get(d);
+      const half2 = i === calc.split;
+      cells.push(html`<div class="cal-cell ${d === t ? 'today' : ''} ${d < t ? 'past' : ''} ${p != null && p < cushion ? 'low' : ''} ${half2 ? 'split' : ''}" data-day="${d}">
+        <div class="cal-top"><span class="cal-num">${i}</span>${p != null ? html`<span class="cal-bal" title="Projected checking">${money(p, { whole: true })}</span>` : ''}</div>
+        ${e.pay.map((x) => html`<div class="chip pay ${x.expected ? 'exp' : ''}" title="${x.expected ? 'Expected (usual amount)' : 'Arrived'}">+${money(x.amount, { whole: true })} ${x.label}</div>`)}
+        ${e.bills.slice(0, 4).map((b) => html`<div class="chip bill ${b.paid ? 'paid' : ''} ${b.late ? 'late' : ''}" data-bill-chip="${b.bill.id}">${b.paid ? '✓ ' : ''}${b.bill.name} ${money(b.amount, { whole: true })}</div>`)}
+        ${e.bills.length > 4 ? html`<div class="chip more">+${e.bills.length - 4} more</div>` : ''}
+        ${e.goals.map((g) => html`<div class="chip goal">${g.goal?.icon || '🎯'} ${money(g.amount, { whole: true })}</div>`)}
+        ${e.spent ? html`<div class="cal-spent">spent ${money(e.spent, { whole: true })}</div>` : ''}
+      </div>`);
+    }
+    // Coming up: next 21 days.
+    const upcoming = [];
+    for (const mm of [addMonths(thisMonth(), -1), thisMonth()]) for (const b of data.bills.filter((x) => x.active)) {
+      const d = calc.dueDate(b, mm);
+      if (d < t && !calc.payment(b, mm)) upcoming.push({ d, kind: 'bill late', text: `${b.name} (late)`, amount: -b.amount });
+    }
+    const cache = { [month]: { days, proj } };
+    for (let k = 0; k < 21; k++) {
+      const dd = parseDate(t); dd.setDate(dd.getDate() + k); const ds = ymd(dd);
+      const cd = cache[ds.slice(0, 7)] ||= calendarData(ctx, ds.slice(0, 7));
+      const e = cd.days.get(ds);
+      if (e) {
+        for (const p of e.pay) if (p.expected || ds === t) upcoming.push({ d: ds, kind: 'pay', text: p.label + (p.expected ? ' (expected)' : ''), amount: p.amount });
+        for (const b of e.bills) if (!b.paid) upcoming.push({ d: ds, kind: 'bill', text: b.bill.name, amount: -b.amount });
+      }
+    }
+    return html`
+    <div class="page-head">
+      <div><h1>Money calendar</h1><div class="sub">Paydays, bills and goal deposits by day, with your checking balance projected ahead.</div></div>
+      <div class="actions month-switch">
+        <button class="icon-btn" id="calPrev" aria-label="Previous month">${icon('left')}</button>
+        <b>${monthName(month)}</b>
+        <button class="icon-btn" id="calNext" aria-label="Next month">${icon('right')}</button>
+        ${month !== thisMonth() ? html`<button class="btn small" id="calToday">Today</button>` : ''}
+      </div>
+    </div>
+    <div class="grid g-4">
+      <section class="card stat"><div class="label">Pay ${month >= thisMonth() ? '(incl. expected)' : ''}</div><div class="value" style="color:var(--good-text)">${money(totals.pay, { whole: true })}</div></section>
+      <section class="card stat"><div class="label">Bills</div><div class="value">${money(totals.bills, { whole: true })}</div></section>
+      <section class="card stat"><div class="label">Everyday spending so far</div><div class="value">${money(totals.spent, { whole: true })}</div></section>
+      <section class="card stat"><div class="label">Lowest projected checking</div><div class="value" style="color:${low.length ? '#b42d2e' : 'inherit'}">${proj.size ? money(Math.min(...proj.values()), { whole: true }) : '—'}</div><div class="foot">${proj.size ? (low.length ? `Tight on ${shortDate(low[0][0])}` : 'Never dips below your cushion') : 'Only for this month and later'}</div></section>
+    </div>
+    <div class="cal-wrap mt">
+      <section class="card cal">
+        <div class="cal-head">${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => html`<div>${d}</div>`)}</div>
+        <div class="cal-grid">${cells}</div>
+        <div class="legend" style="margin-top:12px"><span><i class="sq" style="background:#e3f4e5"></i>Pay</span><span><i class="sq" style="background:#e3f4e5;outline:1px dashed #2f7a3d"></i>Expected pay</span><span><i class="sq" style="background:#f0ede5"></i>Bill</span><span><i class="sq" style="background:#fbe5e5"></i>Late</span><span><i class="sq" style="background:#fdf1d6"></i>Goal deposit</span><span>Top right: projected checking (bills and paychecks only, not everyday spending)</span></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>Next 3 weeks</h2></div>
+        ${upcoming.length ? html`<ul class="upc">${upcoming.map((u) => html`<li class="${u.kind}"><span class="upc-d">${shortDate(u.d)}</span><span class="upc-t">${u.text}</span><b>${u.amount > 0 ? '+' : '−'}${money(Math.abs(u.amount), { whole: true })}</b></li>`)}</ul>` : html`<p class="hint">Nothing due.</p>`}
+      </section>
+    </div>`;
+  },
+  bind(el, ctx) {
+    const re = rerender(calendar, ctx);
+    const cur = calState.month || thisMonth();
+    $('#calPrev', el).addEventListener('click', () => { calState.month = addMonths(cur, -1); re(); });
+    $('#calNext', el).addEventListener('click', () => { calState.month = addMonths(cur, 1); re(); });
+    $('#calToday', el)?.addEventListener('click', () => { calState.month = null; re(); });
+    $$('[data-bill-chip]', el).forEach((c) => c.addEventListener('click', () => ctx.go('bills')));
+  },
+};

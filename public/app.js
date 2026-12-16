@@ -3,7 +3,7 @@ import { html, raw, icon, crest, $, $$, api, toast } from './lib.js';
 import { makeCalc } from './calc.js';
 import { PAGES, refreshAll } from './pages.js';
 import { MOBILE, MOBILE_NAV } from './mobile.js';
-import { debt } from './plan.js';
+import { debt, calendar } from './plan.js';
 
 // Phones get the glanceable app (mobile.js); laptops get the full editor (pages.js).
 const isMobile = () => window.matchMedia('(max-width: 860px)').matches;
@@ -13,6 +13,7 @@ const NAV = [
   ['dashboard', 'Dashboard', 'home'],
   ['transactions', 'Transactions', 'list'],
   ['bills', 'Bills', 'cal'],
+  ['calendar', 'Calendar', 'grid'],
   ['debt', 'Debt payoff', 'card'],
   ['budget', 'Budget', 'pie'],
   ['goals', 'Goals', 'goal'],
@@ -121,7 +122,7 @@ function shell() {
 }
 
 function renderPage() {
-  const set = isMobile() ? { ...PAGES, debt, ...MOBILE } : { ...PAGES, debt };
+  const set = isMobile() ? { ...PAGES, debt, calendar, ...MOBILE } : { ...PAGES, debt, calendar };
   const page = set[state.page] ? state.page : 'dashboard';
   const active = isMobile() && ['budget', 'accounts', 'settings', 'business'].includes(page) ? 'more' : page;
   $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === active));

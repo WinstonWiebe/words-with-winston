@@ -84,6 +84,19 @@ export function makeCalc(data) {
     }
     const exp = new Map();
     for (const [acct, n] of hits) if (n >= 2) exp.set(acct, Math.round(totals.get(acct) / n));
+    // Typical pay day for each account: days from the half's start (negative = a few days early).
+    const offs = new Map();
+    [m, w] = prevHalf(month, which);
+    for (let i = 0; i < 4; i++) {
+      const [a, z] = payWindow(m, w), start = halfRange(m, w)[0];
+      for (const t of payTxns) if (t.date >= a && t.date <= z && !isBonus(t) && exp.has(t.account_id)) {
+        const d = Math.round((parseDate(t.date) - parseDate(start)) / 864e5);
+        if (!offs.has(t.account_id)) offs.set(t.account_id, []);
+        offs.get(t.account_id).push(d);
+      }
+      [m, w] = prevHalf(m, w);
+    }
+    exp.offsets = new Map([...offs].map(([k, v]) => [k, v.sort((x, y) => x - y)[Math.floor(v.length / 2)]]));
     expectedCache.set(key, exp);
     return exp;
   }
@@ -96,7 +109,12 @@ export function makeCalc(data) {
     const pending = [];
     if (z >= today()) {
       for (const [acct, amt] of expectedByAccount(month, which)) {
-        if (!got.has(acct)) pending.push({ account: data.accounts.find((x) => x.id === acct), amount: amt });
+        if (!got.has(acct)) {
+          const off = expectedByAccount(month, which).offsets?.get(acct) ?? 0;
+          let date = shiftDay(halfRange(month, which)[0], off);
+          if (date < today()) date = today();
+          pending.push({ account: data.accounts.find((x) => x.id === acct), amount: amt, date });
+        }
       }
     }
     const expected = pending.reduce((x, p) => x + p.amount, 0);
@@ -236,7 +254,7 @@ export function makeCalc(data) {
 
   return {
     catById, kindOf, isSpend, isIncome, inMonth, spendOf, incomeOf, byCategory, cumulative,
-    dueDate, half, payment, billStatus, halfSummary, currentHalf, halfRange, halfLabel, split, leftToSpend, featuredGoal, goalPlans, paycheckPlan, isBillTxn,
+    dueDate, half, payment, billStatus, halfSummary, currentHalf, halfRange, halfLabel, split, leftToSpend, featuredGoal, goalPlans, paycheckPlan, incomeFor, payTxns, isBonus, prevHalf, nextHalf, kindOf, isBillTxn,
     business, cash, checking, debt, invest, netWorth, safeToSpend, monthlyTrend, uncategorized, counted,
   };
 }

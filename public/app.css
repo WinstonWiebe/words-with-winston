@@ -620,3 +620,8 @@ table.tx tr.row:hover .split-btn { visibility: visible; }
 .split-row input { text-align: right; }
 .split-left { font-size: 13px; margin-top: 4px; }
 .split-left .ok { color: var(--good-text); } .split-left .bad { color: #b42d2e; }
+
+.fitline { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: baseline; padding: 14px 18px; margin-bottom: 18px; border-radius: var(--radius); background: var(--navy); color: #c4ccd8; font-size: 14.5px; }
+.fitline b { color: #fff; }
+.fitline .res b { color: #8fe0a0; }
+.fitline.over .res b { color: #ff9b9b; }

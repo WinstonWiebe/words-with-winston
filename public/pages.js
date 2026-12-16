@@ -733,6 +733,57 @@ const bills = {
 
 // ---------- BUDGET ----------
 const budgetState = { month: '' };
+
+// What a month looks like: usual take-home pay (average of the last 4 paychecks, bonuses left out),
+// what the goals need, and what bills already cover in each category.
+function monthlyPicture(ctx) {
+  const { data, calc } = ctx;
+  let [m, w] = calc.prevHalf(thisMonth(), calc.currentHalf());
+  let pay = 0;
+  for (let i = 0; i < 4; i++) { pay += calc.incomeFor(m, w).received; [m, w] = calc.prevHalf(m, w); }
+  const income = Math.round(pay / 2);
+  // Goal money per month from here: what's still left, spread over the paychecks after this one if this
+  // paycheck's share is already in.
+  const goals = calc.goalPlans().filter((p) => p.required).reduce((s, p) => {
+    const checks = Math.max(1, p.checks - (p.contributed >= p.perCheck ? 1 : 0));
+    return s + Math.ceil(p.left / checks) * 2;
+  }, 0);
+  const billsBy = new Map();
+  for (const b of data.bills.filter((x) => x.active && x.category_id)) billsBy.set(b.category_id, (billsBy.get(b.category_id) || 0) + b.amount);
+  return { income, goals, billsBy };
+}
+
+// Budgets that fit the income: bill categories get their bills (plus any steady extra, like card
+// interest), groceries and gas get their per-paycheck amounts, and everything else shares what's left,
+// in proportion to what you've been spending.
+function fitBudgets(ctx) {
+  const { data, calc } = ctx;
+  const { income, goals, billsBy } = monthlyPicture(ctx);
+  const plan = calc.paycheckPlan();
+  const months = [1, 2, 3].map((i) => addMonths(thisMonth(), -i));
+  const avgNonBill = new Map();
+  for (const t of calc.counted) {
+    if (!months.some((m) => t.date.startsWith(m)) || !calc.isSpend(t) || calc.isBillTxn(t) || !t.category_id) continue;
+    avgNonBill.set(t.category_id, (avgNonBill.get(t.category_id) || 0) - t.amount / 3);
+  }
+  const cats = data.categories.filter((c) => c.kind === 'expense' && c.scope !== 'business');
+  const fixed = new Map(), flex = new Map();
+  for (const c of cats) {
+    if (billsBy.has(c.id)) fixed.set(c.id, billsBy.get(c.id) + Math.max(0, avgNonBill.get(c.id) || 0));
+    else if (plan[c.id]) fixed.set(c.id, plan[c.id] * 2);
+    else if ((avgNonBill.get(c.id) || 0) > 0) flex.set(c.id, avgNonBill.get(c.id));
+  }
+  const fixedTotal = [...fixed.values()].reduce((s, v) => s + v, 0);
+  const room = Math.max(0, income - goals - fixedTotal);
+  const flexTotal = [...flex.values()].reduce((s, v) => s + v, 0);
+  const scale = flexTotal > room ? room / flexTotal : 1;
+  const out = new Map();
+  const r10 = (v) => Math.round(v / 1000) * 1000;
+  for (const [id, v] of fixed) out.set(id, Math.ceil(v / 1000) * 1000);
+  for (const [id, v] of flex) out.set(id, r10(v * scale));
+  for (const c of cats) if (!out.has(c.id)) out.set(c.id, 0);
+  return { out, income, goals, fixedTotal, room, flexTotal, scale };
+}
 const budget = {
   render(ctx) {
     const { data, calc } = ctx;
@@ -744,11 +795,19 @@ const budget = {
     const isCur = m === thisMonth();
     const dayFrac = isCur ? Number(today().slice(8, 10)) / daysIn(m) : 1;
     const unc = spentBy.get(0) || 0;
+    const pic = monthlyPicture(ctx);
+    const unassigned = pic.income - pic.goals - totalBudget;
     return html`
     <div class="page-head">
       <div><h1>Budget</h1><div class="sub">Monthly spending limits by category</div></div>
-      <div class="actions">${monthSwitch(m)}<button class="btn" id="suggest" title="Fill in budgets from your average spending over the last 3 months">✨ Suggest from history</button></div>
+      <div class="actions">${monthSwitch(m)}<button class="btn" id="suggest" title="Set every budget so the total fits your usual income">✨ Fit budgets to our income</button></div>
     </div>
+    ${pic.income ? html`<section class="fitline ${unassigned < 0 ? 'over' : ''}">
+      <span>Usual income <b>${money(pic.income, { whole: true })}</b>/mo</span><span>−</span>
+      <span>goals <b>${money(pic.goals, { whole: true })}</b></span><span>−</span>
+      <span>budgets <b>${money(totalBudget, { whole: true })}</b></span><span>=</span>
+      <span class="res">${unassigned >= 0 ? html`<b>${money(unassigned, { whole: true })}</b> not yet assigned` : html`<b>${money(-unassigned, { whole: true })}</b> more than you make`}</span>
+    </section>` : ''}
     <div class="grid g-3" style="margin-bottom:18px">
       <section class="card stat"><div class="label">Budgeted</div><div class="value">${money(totalBudget, { whole: true })}</div><div class="foot">per month</div></section>
       <section class="card stat"><div class="label">Spent in ${monthName(m, { month: 'long' })}</div><div class="value">${money(totalSpent, { whole: true })}</div>
@@ -786,15 +845,16 @@ const budget = {
       inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') inp.blur(); });
     });
     $('#suggest', el).addEventListener('click', async () => {
-      const months = [1, 2, 3].map((i) => addMonths(thisMonth(), -i));
-      const sums = new Map();
-      for (const m of months) for (const [id, v] of ctx.calc.byCategory(m)) sums.set(id, (sums.get(id) || 0) + v);
-      const targets = ctx.data.categories.filter((c) => c.kind === 'expense' && !isBizCat(c) && !c.budget && (sums.get(c.id) || 0) > 0);
-      if (!targets.length) return toast('Nothing to suggest: either budgets are set or there isn’t 3 months of history yet.');
-      const ok = await confirmBox('Suggest budgets', `Set ${targets.length} empty budget${targets.length === 1 ? '' : 's'} to your 3-month average, rounded up to the nearest $10? Budgets you already set won’t change.`, 'Fill them in');
-      if (!ok) return;
-      for (const c of targets) await api(`/api/categories/${c.id}`, { method: 'PATCH', body: { budget: Math.ceil(sums.get(c.id) / 3 / 1000) * 10 } });
-      toast('Budgets filled in');
+      const f = fitBudgets(ctx);
+      if (!f.income) return toast('Need a few paychecks from the bank first.');
+      const changes = ctx.data.categories.filter((c) => f.out.has(c.id) && f.out.get(c.id) !== c.budget);
+      if (!changes.length) return toast('Budgets already fit.');
+      const msg = `Usual income ${money(f.income, { whole: true })}/mo − goals ${money(f.goals, { whole: true })} − bills, groceries and gas ${money(f.fixedTotal, { whole: true })} leaves ${money(f.room, { whole: true })} for everything else`
+        + (f.scale < 1 ? `, which is ${Math.round(f.scale * 100)}% of what you've averaged there lately. Those budgets get scaled down to fit.` : '.')
+        + ` This changes ${changes.length} budget${changes.length === 1 ? '' : 's'}.`;
+      if (!(await confirmBox('Fit budgets to our income', msg, 'Set budgets'))) return;
+      for (const c of changes) await api(`/api/categories/${c.id}`, { method: 'PATCH', body: { budget: f.out.get(c.id) / 100 } });
+      toast('Budgets set to fit your income');
       ctx.refresh();
     });
     bindCommon(el, ctx);

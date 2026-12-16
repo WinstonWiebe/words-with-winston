@@ -358,3 +358,95 @@ export const calendar = {
     $$('[data-bill-chip]', el).forEach((c) => c.addEventListener('click', () => ctx.go('bills')));
   },
 };
+
+// ---------- subscription check-up ----------
+const NOT_SUBS = /debt|housing|mortgage|transfer|dining|gas|grocer|snack|insurance|paycheck|income|giving|gift/i;
+const subKey = (desc) => desc.toLowerCase().replace(/[0-9#*]+/g, ' ').replace(/\s+(c|ca|mo|wa|on|ny|tx)$/i, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+
+// Recurring charges that look like subscriptions: anything in Subscriptions, plus same-price charges
+// in at least two months (under $100) outside everyday and bill categories.
+export function findSubscriptions(ctx) {
+  const { data, calc } = ctx;
+  const since = ymd(new Date(Date.now() - 130 * 864e5));
+  const groups = new Map();
+  for (const t of calc.counted) {
+    if (t.amount >= 0 || t.date < since || calc.kindOf(t) !== 'expense') continue;
+    const k = subKey(t.description);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(t);
+  }
+  const review = (() => { try { return JSON.parse(data.settings.sub_review || '{}'); } catch { return {}; } })();
+  const subs = [];
+  for (const [key, txns] of groups) {
+    txns.sort((a, b) => b.date.localeCompare(a.date));
+    const cat = calc.catById.get(txns[0].category_id);
+    const amts = txns.map((t) => -t.amount);
+    const months = new Set(txns.map((t) => t.date.slice(0, 7))).size;
+    const avg = amts.reduce((s, a) => s + a, 0) / amts.length;
+    const steady = Math.max(...amts) - Math.min(...amts) <= avg * 0.1;
+    const isSubCat = cat && /subscription/i.test(cat.name);
+    if (!(isSubCat || (months >= 2 && steady && avg <= 10000 && !(cat && NOT_SUBS.test(cat.name))))) continue;
+    const latest = amts[0], prev = amts.find((a, i) => i > 0 && Math.abs(a - latest) > 1);
+    const last = txns[0].date;
+    const daysSince = Math.round((parseDate(today()) - parseDate(last)) / 864e5);
+    const bill = data.bills.find((b) => b.match_text && txns[0].description.toLowerCase().includes(b.match_text.toLowerCase()));
+    subs.push({
+      key, name: txns[0].description.replace(/\s+[A-Z][a-z]+ [A-Z]{2} C$/, '').replace(/\s+(Stockholm Ab C|San Francisco Ca C|Bellingham Wa C|Oakville on C)$/i, ''),
+      latest, prev: prev && txns.findIndex((t) => -t.amount === prev) > 0 ? prev : null, count: txns.length, months, last, daysSince,
+      stopped: daysSince > 45, cat, bill, decision: review[key] || null,
+      next: ymd(new Date(parseDate(last).getTime() + 30 * 864e5)),
+    });
+  }
+  return { subs: subs.sort((a, b) => a.stopped - b.stopped || b.latest - a.latest), review };
+}
+
+export const subscriptions = {
+  render(ctx) {
+    const { subs } = findSubscriptions(ctx);
+    const active = subs.filter((s) => !s.stopped && s.decision !== 'cancelled');
+    const monthly = active.reduce((s, x) => s + x.latest, 0);
+    const marked = active.filter((s) => s.decision === 'cancel');
+    const ups = active.filter((s) => s.prev && s.latest > s.prev);
+    const row = (s) => html`<tr class="${s.decision === 'cancel' ? 'marked' : ''} ${s.stopped || s.decision === 'cancelled' ? 'muted' : ''}">
+      <td><b>${s.name}</b>${s.cat ? html`<div class="sub-cat">${s.cat.icon} ${s.cat.name}${s.bill ? ' · tracked as a bill' : ''}</div>` : ''}</td>
+      <td class="num">${money(s.latest)}${s.prev ? html`<div class="${s.latest > s.prev ? 'up' : 'down'}">${s.latest > s.prev ? '▲' : '▼'} was ${money(s.prev)}</div>` : ''}</td>
+      <td class="num">${money(s.latest * 12, { whole: true })}</td>
+      <td>${shortDate(s.last)}<div class="sub-cat">${s.stopped ? 'No charge in ' + s.daysSince + ' days' : s.decision === 'cancelled' ? 'Cancelled' : 'Next about ' + shortDate(s.next)}</div></td>
+      <td class="sub-act">${s.stopped || s.decision === 'cancelled' ? (s.decision === 'cancelled' ? html`<button class="btn small ghost" data-sub="${s.key}" data-dec="">Undo</button>` : html`<span class="hint">Looks stopped</span>`) : html`
+        <button class="btn small ${s.decision === 'keep' ? 'on' : ''}" data-sub="${s.key}" data-dec="${s.decision === 'keep' ? '' : 'keep'}">Keep</button>
+        <button class="btn small ${s.decision === 'cancel' ? 'danger' : ''}" data-sub="${s.key}" data-dec="${s.decision === 'cancel' ? '' : 'cancel'}">${s.decision === 'cancel' ? 'Marked to cancel' : 'Cancel it'}</button>
+        ${s.decision === 'cancel' ? html`<button class="btn small gold" data-sub="${s.key}" data-dec="cancelled" ${s.bill ? html`data-bill-off="${s.bill.id}"` : ''}>Done, I cancelled</button>` : ''}`}</td>
+    </tr>`;
+    return html`
+    <div class="page-head">
+      <div><h1>Subscription check-up</h1><div class="sub">Every recurring charge we can find in the last four months. Decide what stays.</div></div>
+    </div>
+    <div class="grid g-4">
+      <section class="card stat"><div class="label">Subscriptions</div><div class="value">${active.length}</div><div class="foot">still charging</div></section>
+      <section class="card stat"><div class="label">Per month</div><div class="value">${money(monthly, { whole: true })}</div></section>
+      <section class="card stat"><div class="label">Per year</div><div class="value">${money(monthly * 12, { whole: true })}</div></section>
+      <section class="card stat ${marked.length ? 'stat-hero' : ''}"><div class="label">Marked to cancel</div><div class="value" style="color:var(--good-text)">${money(marked.reduce((s, x) => s + x.latest, 0) * 12, { whole: true })}/yr</div><div class="foot">${marked.length ? marked.map((m) => m.name).join(', ') : 'Nothing marked yet'}</div></section>
+    </div>
+    ${ups.length ? html`<div class="nudge mt">📈 <span><b>Price went up:</b> ${ups.map((u) => `${u.name} (${money(u.prev)} → ${money(u.latest)})`).join(', ')}</span></div>` : ''}
+    <section class="card mt">
+      <table class="tx subs">
+        <thead><tr><th>Subscription</th><th class="num">Price</th><th class="num">Per year</th><th>Last charged</th><th></th></tr></thead>
+        <tbody>${subs.map(row)}</tbody>
+      </table>
+      <p class="hint" style="margin-top:12px">“Done, I cancelled” moves it to the bottom${''} and pauses its bill if it has one, so it stops counting against Safe to spend.</p>
+    </section>`;
+  },
+  bind(el, ctx) {
+    $$('[data-sub]', el).forEach((b) => b.addEventListener('click', async () => {
+      const { review } = findSubscriptions(ctx);
+      const next = { ...review };
+      if (b.dataset.dec) next[b.dataset.sub] = b.dataset.dec; else delete next[b.dataset.sub];
+      try {
+        await api('/api/settings', { method: 'PATCH', body: { sub_review: next } });
+        if (b.dataset.billOff) await api(`/api/bills/${b.dataset.billOff}`, { method: 'PATCH', body: { active: false } });
+        toast(b.dataset.dec === 'cancelled' ? (b.dataset.billOff ? 'Nice. Bill paused too.' : 'Nice, one less charge.') : 'Saved');
+        await ctx.refresh();
+      } catch (e) { toast(e.message, true); }
+    }));
+  },
+};

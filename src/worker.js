@@ -9,7 +9,7 @@ import {
 import { claimSetupToken, syncBank, getSetting, setSetting, makeCategorizer, matchBills, normalize } from './bank.js';
 
 const MAX_USERS = 4;
-const PUBLIC_SETTINGS = ['split_day', 'paycheck_plan', 'debt_plan', 'business_name', 'household_name', 'cushion', 'timezone', 'last_sync_at', 'last_sync_error', 'start_day'];
+const PUBLIC_SETTINGS = ['split_day', 'paycheck_plan', 'debt_plan', 'sub_review', 'business_name', 'household_name', 'cushion', 'timezone', 'last_sync_at', 'last_sync_error', 'start_day'];
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -239,6 +239,12 @@ route('PATCH', '/api/settings', async ({ db, body }) => {
     const d = int(body.split_day);
     if (!(d >= 2 && d <= 28)) bad('Payday must be between the 2nd and the 28th.');
     await setSetting(db, 'split_day', d);
+  }
+  // Subscription check-up decisions: { merchantKey: 'cancel' | 'keep' }.
+  if ('sub_review' in body) {
+    const r = {};
+    for (const [k, v] of Object.entries(body.sub_review || {}).slice(0, 300)) if (['cancel', 'keep', 'cancelled'].includes(v)) r[String(k).slice(0, 80)] = v;
+    await setSetting(db, 'sub_review', JSON.stringify(r));
   }
   // Debt payoff plan: APR and minimum per card/loan, debts that aren't connected, extra per month, strategy.
   if ('debt_plan' in body) {

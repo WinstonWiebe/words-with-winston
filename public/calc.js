@@ -254,7 +254,7 @@ export function makeCalc(data) {
 
   return {
     catById, kindOf, isSpend, isIncome, inMonth, spendOf, incomeOf, byCategory, cumulative,
-    dueDate, half, payment, billStatus, halfSummary, currentHalf, halfRange, halfLabel, split, leftToSpend, featuredGoal, goalPlans, paycheckPlan, incomeFor, payTxns, isBonus, prevHalf, nextHalf, kindOf, isBillTxn,
+    dueDate, half, payment, billStatus, halfSummary, currentHalf, halfRange, halfLabel, split, leftToSpend, featuredGoal, goalPlans, paycheckPlan, incomeFor, payTxns, isBonus, prevHalf, nextHalf, isBillTxn,
     business, cash, checking, debt, invest, netWorth, safeToSpend, monthlyTrend, uncategorized, counted,
   };
 }

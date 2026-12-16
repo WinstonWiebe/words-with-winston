@@ -295,7 +295,8 @@ route('PATCH', '/api/settings', async ({ db, body }) => {
   if ('debt_plan' in body) {
     const b = body.debt_plan || {};
     const num = (v, max) => { const n = Number(v); return Number.isFinite(n) && n >= 0 && n <= max ? Math.round(n * 100) / 100 : null; };
-    const plan = { strategy: b.strategy === 'snowball' ? 'snowball' : 'avalanche', extra: cents(b.extra) ?? 0, accounts: {}, others: [] };
+    const plan = { strategy: b.strategy === 'snowball' ? 'snowball' : 'avalanche', extra: cents(b.extra) ?? 0, accounts: {}, others: [],
+      start: /^\d{4}-\d{2}$/.test(b.start || '') ? b.start : null, months: int(b.months) >= 3 && int(b.months) <= 120 ? int(b.months) : null };
     for (const [k, v] of Object.entries(b.accounts || {})) {
       if (int(k) > 0) plan.accounts[int(k)] = { apr: num(v?.apr, 100), min: cents(v?.min) };
     }

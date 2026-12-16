@@ -36,16 +36,16 @@ export function debtList(data) {
 }
 
 // Month-by-month payoff. With rollover, a paid-off debt's minimum keeps going to the next one.
-export function simulate(debts, { extra = 0, strategy = 'avalanche', rollover = true } = {}) {
+export function simulate(debts, { extra = 0, strategy = 'avalanche', rollover = true, startAt = 0 } = {}) {
   const ds = debts.map((d) => ({ ...d, bal: d.balance, paidOff: null, interestPaid: 0 }));
-  const budget = ds.reduce((s, d) => s + d.min, 0) + extra;
+  const minSum = ds.reduce((s, d) => s + d.min, 0), budget = minSum + extra;
   const order = (a, b) => (strategy === 'snowball' ? a.bal - b.bal || b.apr - a.apr : b.apr - a.apr || a.bal - b.bal);
   const series = [[0, ds.reduce((s, d) => s + d.bal, 0)]];
   let month = 0, totalInterest = 0, stuck = false;
   while (ds.some((d) => d.bal > 0.5) && month < 600) {
     month++;
     for (const d of ds) if (d.bal > 0) { const i = d.bal * (d.apr / 100 / 12); d.bal += i; d.interestPaid += i; totalInterest += i; }
-    let pot = rollover ? budget : Infinity;
+    let pot = rollover ? (month > startAt ? budget : minSum) : Infinity;
     // Minimums first.
     for (const d of ds) {
       if (d.bal <= 0) continue;
@@ -172,7 +172,7 @@ export const debt = {
     $$('[data-strat]', el).forEach((b) => b.addEventListener('click', () => { debtState.strategy = b.dataset.strat; re(); }));
     const save = async (p, msg = 'Saved') => { await api('/api/settings', { method: 'PATCH', body: { debt_plan: p } }); toast(msg); await ctx.refresh(); };
     const toBody = (p) => ({
-      strategy: p.strategy, extra: (p.extra || 0) / 100,
+      strategy: p.strategy, extra: (p.extra || 0) / 100, start: p.start || null, months: p.months || null,
       accounts: Object.fromEntries(Object.entries(p.accounts).map(([k, v]) => [k, { apr: v.apr, min: v.min == null ? null : v.min / 100 }])),
       others: p.others.map((o) => ({ ...o, balance: o.balance / 100, min: o.min == null ? null : o.min / 100 })),
     });
@@ -531,25 +531,32 @@ export const report = {
 
 // ---------- debt-free target (dashboard card) ----------
 // The monthly payment (all debts together) that clears everything in `months`, using the saved strategy.
-export function debtTarget(data, months = 18) {
+export function debtTarget(data) {
   const { plan, debts } = debtList(data);
+  const months = plan.months || 18;
+  // Payments before plan.start (e.g. '2027-03') stay at the minimums; the extra starts that month.
+  const [y0, m0] = thisMonth().split('-').map(Number);
+  const [y1, m1] = (plan.start || thisMonth()).split('-').map(Number);
+  const startAt = Math.max(0, (y1 - y0) * 12 + (m1 - m0) - 1);
   if (!debts.length) return null;
   const total = debts.reduce((s, d) => s + d.balance, 0);
   const minSum = debts.reduce((s, d) => s + d.min, 0);
   const strategy = plan.strategy || 'avalanche';
-  const fits = (extra) => { const r = simulate(debts, { extra, strategy }); return r.months != null && r.months <= months; };
+  const fits = (extra) => { const r = simulate(debts, { extra, strategy, startAt }); return r.months != null && r.months <= months; };
   let lo = 0, hi = total + 10000;
   if (fits(0)) hi = 0;
   while (hi - lo > 100) { const mid = Math.floor((lo + hi) / 2); if (fits(mid)) hi = mid; else lo = mid; }
   const extra = Math.ceil(hi / 500) * 500; // round up to $5
-  const target = simulate(debts, { extra, strategy });
+  const target = simulate(debts, { extra, strategy, startAt });
   const now = simulate(debts, { extra: plan.extra || 0, strategy });
   // Paid toward the cards so far this month (payments showing on the card accounts).
   const ids = new Set(debts.map((d) => d.accountId).filter(Boolean));
   const m = thisMonth();
   const paid = data.transactions.filter((t) => ids.has(t.account_id) && t.amount > 0 && t.date.startsWith(m) && /payment|thank you|autopay/i.test(t.description)).reduce((s, t) => s + t.amount, 0);
   return {
-    debts, total, minSum, extra, monthly: minSum + extra, months, target, now,
+    debts, total, minSum, extra, monthly: minSum + extra, months, target, now, startAt,
+    startName: startAt ? monthName(plan.start, { month: 'long' }) : null,
+    thisMonthTarget: startAt ? minSum : minSum + extra,
     by: monthName(addMonths(thisMonth(), months), { month: 'long', year: 'numeric' }),
     saved: now.months == null ? null : now.totalInterest - target.totalInterest, paid,
     nowBy: now.months == null ? null : monthName(addMonths(thisMonth(), now.months), { month: 'short', year: 'numeric' }),
@@ -559,12 +566,13 @@ export function debtTarget(data, months = 18) {
 export function debtCard(data, { compact = false } = {}) {
   const d = debtTarget(data);
   if (!d) return '';
-  const pct = Math.min(100, Math.round((d.paid / d.monthly) * 100));
+  const pct = Math.min(100, Math.round((d.paid / d.thisMonthTarget) * 100));
   return html`<a class="card debt-card ${compact ? 'm-card' : ''}" href="#/debt">
     <div class="dc-top">
       <div>
         <div class="dc-kicker">💳 Debt-free by ${d.by}</div>
-        <div class="dc-big">${money(d.monthly, { whole: true })}<span>/month</span></div>
+        <div class="dc-big">${money(d.monthly, { whole: true })}<span>/month${d.startName ? ` from ${d.startName}` : ''}</span></div>
+        ${d.startName ? html`<div class="dc-sub">Until then, just the ${money(d.minSum, { whole: true })} minimum</div>` : ''}
         <div class="dc-sub">toward ${money(d.total, { whole: true })} owed${d.debts.length > 1 ? ` on ${d.debts.length} debts` : ` on ${d.debts[0].name}`}</div>
       </div>
       <div class="dc-side">
@@ -574,6 +582,6 @@ export function debtCard(data, { compact = false } = {}) {
       </div>
     </div>
     <div class="dc-prog"><div class="progress ${pct >= 100 ? 'good' : ''}"><span style="width:${pct}%"></span></div>
-      <span>${money(d.paid, { whole: true })} paid this month${pct >= 100 ? ' ✓' : ` · ${money(Math.max(0, d.monthly - d.paid), { whole: true })} to go`}</span></div>
+      <span>${money(d.paid, { whole: true })} paid this month${pct >= 100 ? ' ✓' : ` · ${money(Math.max(0, d.thisMonthTarget - d.paid), { whole: true })} to go`}</span></div>
   </a>`;
 }

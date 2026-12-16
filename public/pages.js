@@ -41,6 +41,21 @@ const rerenderPage = (name, ctx) => () => { const el = $('#page'); el.innerHTML 
 export function goalSpotlight(ctx) {
   return html`${ctx.calc.goalPlans().map((p) => oneSpotlight(p))}`;
 }
+// Laptop: all goals side by side in one row.
+function goalRow(ctx) {
+  const plans = ctx.calc.goalPlans();
+  if (!plans.length) return '';
+  return html`<section class="goal-row">${plans.map(({ goal: g, left, checks, perCheck, contributed, required }) => html`
+    <div class="gr-card ${required ? 'main' : ''}">
+      <div class="gr-top"><span class="gr-name">${g.icon} ${g.name}</span><span class="gr-due">by ${shortDate(g.target_date)}</span></div>
+      <div class="progress sp-bar"><span style="width:${pct(g.saved, g.target)}%"></span></div>
+      <div class="gr-mid"><span><b>${money(g.saved, { whole: true })}</b> of ${money(g.target, { whole: true })}</span><span>${money(left, { whole: true })} to go</span></div>
+      <div class="gr-bot">
+        <span><b class="gr-per">${money(perCheck, { whole: true })}</b> ${required ? 'each paycheck' : 'per paycheck to stay on track'}${contributed ? html` · ${money(contributed, { whole: true })} added` : ''}<br><small>${checks} paycheck${checks === 1 ? '' : 's'} left</small></span>
+        <button class="btn small gold" data-add-goal="${g.id}">${icon('plus', 14)} Add</button>
+      </div>
+    </div>`)}</section>`;
+}
 function oneSpotlight(fg) {
   const { goal: g, left, checks, perCheck, contributed, required } = fg;
   return html`<section class="spotlight${required ? '' : ' secondary'}">
@@ -58,7 +73,7 @@ function oneSpotlight(fg) {
   </section>`;
 }
 export function bindSpotlight(el, ctx) {
-  $$('.spotlight [data-add-goal]', el).forEach((b) => b.addEventListener('click', () => {
+  $$('.spotlight [data-add-goal], .goal-row [data-add-goal]', el).forEach((b) => b.addEventListener('click', () => {
     const g = ctx.data.goals.find((x) => x.id === Number(b.dataset.addGoal));
     openForm({
       title: `Add to ${g.name}`,
@@ -293,7 +308,7 @@ const dashboard = {
 
     ${spendHero(ctx, lts)}
 
-    ${goalSpotlight(ctx)}
+    ${goalRow(ctx)}
 
     <div class="halves">${halfCard(ctx, m, 1)}${halfCard(ctx, m, 2)}</div>
 

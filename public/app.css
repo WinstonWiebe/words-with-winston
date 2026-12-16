@@ -580,3 +580,16 @@ td.num, th.num, table.tx th.num { text-align: right; }
 .upc li.pay b { color: var(--good-text); }
 @media (max-width: 1200px) { .cal-wrap { grid-template-columns: 1fr; } }
 .upc li.late .upc-t, .upc li.late b { color: #a42a2b; }
+
+/* laptop goals row */
+.goal-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 14px; margin-bottom: 18px; }
+.gr-card { background: #1d3150; color: #fff; border-radius: var(--radius); padding: 16px 18px; display: grid; gap: 8px; box-shadow: 0 0 0 1px rgba(214, 178, 106, .35), var(--shadow); }
+.gr-card.main { background: var(--navy); background-image: linear-gradient(120deg, rgba(214, 178, 106, .22), transparent 60%); box-shadow: 0 0 0 1px var(--brass), var(--shadow); }
+.gr-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.gr-name { font-family: var(--serif); font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gr-due { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--brass-2); white-space: nowrap; }
+.gr-mid { display: flex; justify-content: space-between; font-size: 13px; color: #c4ccd8; }
+.gr-mid b { color: #fff; }
+.gr-bot { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12.5px; color: #c4ccd8; line-height: 1.4; }
+.gr-per { color: var(--brass-2); font-size: 17px; }
+.gr-bot small { color: #9aa6b8; }

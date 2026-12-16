@@ -6,10 +6,13 @@ import {
   hashPassword, safeEqual, passwordProblem, createSession, sessionCookie, currentUser,
   readCookie, sha256, randomToken, isLocked, recordFailure, clearFailures,
 } from './auth.js';
+import { sendReport } from './email.js';
+import { addMonths, thisMonth } from '../public/lib.js';
 import { claimSetupToken, syncBank, getSetting, setSetting, makeCategorizer, matchBills, normalize } from './bank.js';
 
 const MAX_USERS = 4;
-const PUBLIC_SETTINGS = ['split_day', 'paycheck_plan', 'debt_plan', 'sub_review', 'business_name', 'household_name', 'cushion', 'timezone', 'last_sync_at', 'last_sync_error', 'start_day'];
+const PUBLIC_SETTINGS = ['split_day', 'paycheck_plan', 'debt_plan', 'sub_review', 'business_name', 'household_name', 'cushion', 'timezone', 'last_sync_at', 'last_sync_error', 'start_day', 'report_email', 'last_report_sent'];
+const MONTHLY_CRON = '0 14 1 * *'; // 8 AM Central on the 1st
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -101,9 +104,22 @@ export default {
   async scheduled(event, env, ctx) {
     if (!env.DB) return;
     await ensureSchema(env.DB);
+    if (event.cron === MONTHLY_CRON) { ctx.waitUntil(monthlyReport(env)); return; }
     ctx.waitUntil(syncBank(env).then((r) => console.log('scheduled sync', JSON.stringify(r))));
   },
 };
+
+// On the 1st: refresh from the bank, then email last month's report (once per month, unless turned off).
+async function monthlyReport(env) {
+  const db = env.DB;
+  if ((await getSetting(db, 'report_email')) === 'off') return;
+  const month = addMonths(thisMonth(), -1);
+  if ((await getSetting(db, 'last_report_sent')) === month) return;
+  try { await syncBank(env); } catch (e) { console.error('sync before report', e); }
+  const r = await sendReport(env, await loadData(db, 3), month);
+  console.log('monthly report', month, JSON.stringify(r));
+  if (r.sent.length) await setSetting(db, 'last_report_sent', month);
+}
 
 // ---------- auth ----------
 const isSecure = (request) => new URL(request.url).protocol === 'https:';
@@ -204,8 +220,7 @@ route('POST', '/api/invites', async ({ db, user, url }) => {
 });
 
 // ---------- everything the app needs, in one request ----------
-route('GET', '/api/data', async ({ db, user, url }) => {
-  const months = Math.min(Math.max(int(url.searchParams.get('months')) || 13, 1), 60);
+async function loadData(db, months = 13) {
   const since = new Date();
   since.setUTCDate(1);
   since.setUTCMonth(since.getUTCMonth() - (months - 1));
@@ -225,15 +240,30 @@ route('GET', '/api/data', async ({ db, user, url }) => {
   ]);
   const s = Object.fromEntries(settings.results.filter((r) => PUBLIC_SETTINGS.includes(r.key)).map((r) => [r.key, r.value]));
   s.bank_connected = settings.results.some((r) => r.key === 'simplefin_access');
-  return json({
-    me: { id: user.id, name: user.name, email: user.email, color: user.color },
+  return {
     users: users.results, accounts: accounts.results, categories: categories.results,
     transactions: txns.results, rules: rules.results, bills: bills.results,
     payments: payments.results, goals: goals.results, contributions: contributions.results, settings: s, since: sinceDate,
-  });
+  };
+}
+
+route('GET', '/api/data', async ({ db, user, url }) => {
+  const months = Math.min(Math.max(int(url.searchParams.get('months')) || 13, 1), 60);
+  const data = await loadData(db, months);
+  return json({ me: { id: user.id, name: user.name, email: user.email, color: user.color }, ...data });
+});
+
+// Email the monthly report to everyone now (the Settings "Send it now" button).
+route('POST', '/api/report/email', async ({ db, env, body }) => {
+  const month = /^\d{4}-\d{2}$/.test(body.month || '') ? body.month : thisMonth();
+  const last = Number(await getSetting(db, 'last_report_manual')) || 0;
+  if (Date.now() - last < 60_000) bad('Give it a minute before sending another.');
+  await setSetting(db, 'last_report_manual', Date.now());
+  return json(await sendReport(env, await loadData(db, 3), month));
 });
 
 route('PATCH', '/api/settings', async ({ db, body }) => {
+  if ('report_email' in body) await setSetting(db, 'report_email', body.report_email ? 'on' : 'off');
   for (const key of ['household_name', 'business_name', 'timezone']) if (key in body) await setSetting(db, key, str(body[key], 80) || null);
   if ('split_day' in body) {
     const d = int(body.split_day);

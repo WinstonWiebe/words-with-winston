@@ -18,6 +18,9 @@
     }
   ],
   // Pull new bank transactions twice a day (times are UTC).
-  "triggers": { "crons": ["0 12 * * *", "0 23 * * *"] },
+  // Bank sync twice a day; the monthly report email at 8 AM Central on the 1st.
+  "triggers": { "crons": ["0 12 * * *", "0 23 * * *", "0 14 1 * *"] },
+  // Monthly report email via Cloudflare Email Routing. Recipients must be verified destination addresses.
+  "send_email": [{ "name": "EMAIL" }],
   "observability": { "enabled": true }
 }

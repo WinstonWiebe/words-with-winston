@@ -1,6 +1,7 @@
 // Planning pages for the laptop: debt payoff and the money calendar.
 import { html, raw, icon, $, $$, api, toast, money, dollars, openForm, today, thisMonth, addMonths, daysIn, monthName, shortDate, parseDate, ymd } from './lib.js';
 import { lineChart } from './charts.js';
+import { reportData, defaultReportMonth } from './report-data.js';
 
 const pct = (a, b) => (b ? Math.max(0, Math.min(100, (a / b) * 100)) : 0);
 const rerender = (page, ctx) => () => { const el = $('#page'); el.innerHTML = page.render(ctx).s; page.bind(el, ctx); };
@@ -456,35 +457,9 @@ const reportState = { month: null };
 export const report = {
   render(ctx) {
     const { data, calc } = ctx;
-    const d = Number(today().slice(8, 10));
-    const month = reportState.month || (d <= 7 ? addMonths(thisMonth(), -1) : thisMonth());
-    const prev = addMonths(month, -1);
-    const tx = calc.counted.filter((t) => t.date.startsWith(month));
-    const income = tx.filter((t) => calc.isIncome(t)).reduce((s, t) => s + t.amount, 0);
-    const spent = -tx.filter((t) => calc.isSpend(t)).reduce((s, t) => s + t.amount, 0);
-    const prevSpent = -calc.counted.filter((t) => t.date.startsWith(prev) && calc.isSpend(t)).reduce((s, t) => s + t.amount, 0);
-    const toGoals = (data.contributions || []).filter((c) => c.date.startsWith(month)).reduce((s, c) => s + c.amount, 0);
-    const by = calc.byCategory(month), byPrev = calc.byCategory(prev);
-    const cats = [...by.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([id, v]) => {
-      const c = calc.catById.get(id);
-      return { c, v, budget: c?.budget || 0, last: byPrev.get(id) || 0 };
-    });
-    const bills = data.bills.filter((b) => b.active);
-    const paid = bills.filter((b) => calc.payment(b, month));
-    const isPast = month < thisMonth();
-    const late = bills.filter((b) => !calc.payment(b, month) && calc.dueDate(b, month) < today());
-    const interest = -tx.filter((t) => /interest/i.test(t.description) && t.amount < 0).reduce((s, t) => s + t.amount, 0);
-    const big = tx.filter((t) => calc.isSpend(t) && t.amount < 0 && !calc.isBillTxn(t)).sort((a, b) => a.amount - b.amount).slice(0, 5);
-    const biz = calc.business(month);
-    const names = data.users.map((u) => u.name).join(' & ');
-    // Things worth talking about.
-    const notes = [];
-    for (const x of cats) if (x.budget && x.v > x.budget * 1.1 && x.v - x.budget > 2500) notes.push(`${x.c.icon} ${x.c.name} went ${money(x.v - x.budget, { whole: true })} over its ${money(x.budget, { whole: true })} budget.`);
-    for (const x of cats) if (x.c && x.last > 5000 && x.v > x.last * 1.3 && x.v - x.last > 7500 && !(x.budget && x.v > x.budget * 1.1)) notes.push(`${x.c.icon} ${x.c.name} was up ${money(x.v - x.last, { whole: true })} from ${monthName(prev, { month: 'long' })}.`);
-    if (interest) notes.push(`💳 ${money(interest, { whole: true })} went to credit card interest. See the Debt payoff page for how to shrink it.`);
-    if (toGoals) notes.push(`🎯 ${money(toGoals, { whole: true })} went into savings goals. Nice.`);
-    if (late.length) notes.push(`⏰ ${late.length} bill${late.length === 1 ? '' : 's'} not marked paid: ${late.map((b) => b.name).join(', ')}.`);
-    if (spent < prevSpent && prevSpent) notes.push(`📉 Spending was ${money(prevSpent - spent, { whole: true })} lower than ${monthName(prev, { month: 'long' })}.`);
+    const month = reportState.month || defaultReportMonth();
+    const r = reportData(data, calc, month);
+    const { prev, isPast, income, spent, prevSpent, toGoals, cats, bills, paid, interest, big, biz, notes, names } = r;
     const maxCat = cats[0]?.v || 1;
     return html`
     <div class="page-head no-print">
@@ -499,7 +474,7 @@ export const report = {
     <article class="report">
       <header class="r-head">
         <svg class="crest" width="58" height="67" viewBox="0 0 100 116" aria-hidden="true"><use href="#crest"/></svg>
-        <div><div class="r-house">${data.settings.household_name || 'The Wiebes'}</div><div class="r-kicker">Household ledger · Monthly report</div></div>
+        <div><div class="r-house">${r.house}</div><div class="r-kicker">Household ledger · Monthly report</div></div>
         <div class="r-month"><div>${monthName(month, { month: 'long' })}</div><small>${month.slice(0, 4)}${!isPast ? ' · so far' : ''}</small></div>
       </header>
 
@@ -516,7 +491,7 @@ export const report = {
           <table class="r-table">
             <thead><tr><th>Category</th><th class="num">Spent</th><th class="num">Budget</th><th class="num">vs ${monthName(prev, { month: 'short' })}</th></tr></thead>
             <tbody>${cats.slice(0, 12).map((x) => html`<tr>
-              <td><div class="r-bar" style="--w:${(x.v / maxCat) * 100}%"></div>${x.c ? `${x.c.icon} ${x.c.name}` : '❔ Uncategorized'}</td>
+              <td><div class="r-bar" style="--w:${(x.v / maxCat) * 100}%"></div>${x.label}</td>
               <td class="num"><b>${money(x.v, { whole: true })}</b></td>
               <td class="num ${x.budget && x.v > x.budget ? 'neg' : ''}">${x.budget ? money(x.budget, { whole: true }) : '—'}</td>
               <td class="num ${x.v > x.last ? 'up' : 'down'}">${!x.last ? 'new' : Math.abs(x.v - x.last) < 100 ? 'same' : `${x.v > x.last ? '+' : '−'}${money(Math.abs(x.v - x.last), { whole: true })}`}</td>
@@ -525,21 +500,21 @@ export const report = {
         </section>
         <section>
           <h3>Worth talking about</h3>
-          ${notes.length ? html`<ul class="r-notes">${notes.slice(0, 6).map((n) => html`<li>${n}</li>`)}</ul>` : html`<p class="hint">A quiet month.</p>`}
+          ${notes.length ? html`<ul class="r-notes">${notes.map((n) => html`<li>${n}</li>`)}</ul>` : html`<p class="hint">A quiet month.</p>`}
           <h3>Bills</h3>
-          <p class="r-line"><b>${paid.length}</b> of ${bills.length} paid · ${money(paid.reduce((s, b) => s + calc.payment(b, month).amount, 0), { whole: true })}</p>
+          <p class="r-line"><b>${paid.length}</b> of ${bills.length} paid · ${money(r.paidTotal, { whole: true })}</p>
           <h3>Goals</h3>
           ${data.goals.map((g) => html`<div class="r-goal"><span>${g.icon} ${g.name}</span><span>${money(g.saved, { whole: true })} / ${money(g.target, { whole: true })}</span><div class="r-prog"><i style="width:${Math.min(100, (g.saved / g.target) * 100)}%"></i></div></div>`)}
           <h3>Debt</h3>
-          <p class="r-line">${money(calc.debt, { whole: true })} owed today${interest ? html` · <span class="neg">${money(interest, { whole: true })} interest this month</span>` : ''}</p>
-          ${biz.txns.length ? html`<h3>🐾 ${data.settings.business_name || 'Golden Doodle of the Ozarks'}</h3>
+          <p class="r-line">${money(r.debt, { whole: true })} owed today${interest ? html` · <span class="neg">${money(interest, { whole: true })} interest this month</span>` : ''}</p>
+          ${biz.txns.length ? html`<h3>🐾 ${r.business}</h3>
             <p class="r-line">Income ${money(biz.income, { whole: true })} · expenses ${money(biz.expenses, { whole: true })} · <b class="${biz.profit >= 0 ? 'pos' : 'neg'}">profit ${money(biz.profit, { whole: true })}</b></p>` : ''}
         </section>
       </div>
 
       <section>
         <h3>Biggest purchases</h3>
-        <table class="r-table">${big.map((t) => html`<tr><td class="r-date">${shortDate(t.date)}</td><td>${t.description}</td><td>${calc.catById.get(t.category_id)?.name || ''}</td><td class="num"><b>${money(-t.amount)}</b></td></tr>`)}</table>
+        <table class="r-table">${big.map((t) => html`<tr><td class="r-date">${shortDate(t.date)}</td><td>${t.description}</td><td>${t.catName}</td><td class="num"><b>${money(-t.amount)}</b></td></tr>`)}</table>
       </section>
 
       <footer class="r-foot"><span>Prepared for ${names}</span><span>The Wiebes · Household Ledger</span><span>${shortDate(today())}</span></footer>
@@ -547,8 +522,7 @@ export const report = {
   },
   bind(el, ctx) {
     const re = rerender(report, ctx);
-    const d = Number(today().slice(8, 10));
-    const cur = reportState.month || (d <= 7 ? addMonths(thisMonth(), -1) : thisMonth());
+    const cur = reportState.month || defaultReportMonth();
     $('#rPrev', el).addEventListener('click', () => { reportState.month = addMonths(cur, -1); re(); });
     $('#rNext', el).addEventListener('click', () => { reportState.month = addMonths(cur, 1); re(); });
     $('#rPrint', el).addEventListener('click', () => window.print());

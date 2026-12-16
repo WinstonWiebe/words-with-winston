@@ -1018,6 +1018,14 @@ const settings = {
         </section>
 
         <section class="card">
+          <div class="card-head"><h2>✉️ Monthly email</h2></div>
+          <p class="hint">On the 1st of every month, last month's report is emailed to ${data.users.map((u) => u.email).join(' and ')}.</p>
+          <label class="check"><input type="checkbox" id="reportEmail" ${s.report_email === 'off' ? '' : raw('checked')}> Email us the monthly report</label>
+          <div class="actions" style="margin-top:12px"><button class="btn" id="reportSend" type="button">Send this month's report now</button></div>
+          <p class="hint" id="reportResult">${s.last_report_sent ? `Last sent automatically for ${monthName(s.last_report_sent)}.` : ''}</p>
+        </section>
+
+        <section class="card">
           <div class="card-head"><h2>💵 Paychecks & household</h2></div>
           <form id="hhForm" class="form-grid">
             <div class="form-row">
@@ -1105,6 +1113,18 @@ const settings = {
     $('#disconnect', el)?.addEventListener('click', async () => {
       if (!(await confirmBox('Disconnect bank?', 'Stops syncing. Accounts and transactions already imported stay. To fully revoke access, also delete the connection on the SimpleFIN site.', 'Disconnect'))) return;
       await api('/api/bank', { method: 'DELETE' }); toast('Disconnected'); refresh();
+    });
+    $('#reportEmail', el).addEventListener('change', async (e) => {
+      await api('/api/settings', { method: 'PATCH', body: { report_email: e.target.checked } });
+      data.settings.report_email = e.target.checked ? 'on' : 'off';
+      toast(e.target.checked ? 'Monthly email is on.' : 'Monthly email is off.');
+    });
+    $('#reportSend', el).addEventListener('click', async (e) => {
+      e.target.disabled = true;
+      try {
+        const r = await api('/api/report/email', { method: 'POST', body: { month: thisMonth() } });
+        $('#reportResult', el).textContent = [r.sent.length ? `Sent to ${r.sent.join(' and ')}.` : '', ...r.failed.map((f) => `Couldn't send to ${f.email}: ${f.error}`)].join(' ');
+      } catch (err) { toast(err.message, 'error'); } finally { e.target.disabled = false; }
     });
     $('#hhForm', el).addEventListener('submit', async (e) => {
       e.preventDefault();

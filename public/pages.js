@@ -75,6 +75,30 @@ export function bindSpotlight(el, ctx) {
     });
   }));
 }
+// Laptop landing panel: the big "Safe to spend" number with the full math beside it.
+function spendHero(ctx, l) {
+  const end = l.range[1];
+  const daysLeft = Math.max(1, Math.round((parseDate(end) - parseDate(today())) / 864e5) + 1);
+  const row = (label, amt, cls = '') => html`<div class="sh-row ${cls}"><span>${label}</span><b>${amt < 0 ? '−' : ''}${money(Math.abs(amt), { whole: true })}</b></div>`;
+  return html`<section class="spend-hero">
+    <div class="sh-main">
+      <div class="eyebrow">Safe to spend · ${shortDate(l.range[0])}–${Number(end.slice(8))}</div>
+      <div class="sh-big ${l.left < 0 ? 'neg' : ''}">${money(l.left, { whole: true })}</div>
+      <div class="sh-sub">${l.left > 0 ? html`About <b>${money(Math.floor(l.left / daysLeft), { whole: true })}/day</b> for the next ${daysLeft} day${daysLeft === 1 ? '' : 's'}` : 'Over for this paycheck. Ease up until the next one.'}</div>
+      ${essentialBars(l)}
+    </div>
+    <div class="sh-math">
+      ${row(l.expected ? 'Pay (incl. expected)' : 'Pay', l.income - l.extra)}
+      ${l.expected ? html`<div class="sh-note">${l.pending.map((p) => `${p.account?.name || 'Account'} not in yet, using usual ${money(p.amount, { whole: true })}`).join(' · ')}</div>` : ''}
+      ${l.extra ? row('Bonus', l.extra) : ''}
+      ${row('Bills this half', -l.bills)}
+      ${l.save ? row(l.goals.length > 1 ? 'Goals' : 'Goal', -l.save) : ''}
+      ${l.essentials.map((e) => row(e.cat.name, -e.reserve))}
+      ${row('Other spending so far', -l.spent)}
+      ${row('Safe to spend', l.left, 'total')}
+    </div>
+  </section>`;
+}
 export function leftLine(l) {
   return html`Pay ${money(l.income - l.extra, { whole: true })}${l.expected ? html` <span title="Not in the bank yet; using the usual amount">(${money(l.expected, { whole: true })} expected)</span>` : ''}${l.extra ? html` + bonus ${money(l.extra, { whole: true })}` : ''} − bills ${money(l.bills, { whole: true })}${l.save ? html` − ${l.goals.length > 1 ? 'goals' : 'goal'} ${money(l.save, { whole: true })}` : ''}${l.essentials.map((e) => html` − ${e.cat.name.toLowerCase()} ${money(e.reserve, { whole: true })}`)} − other spending ${money(l.spent, { whole: true })}`;
 }
@@ -267,16 +291,17 @@ const dashboard = {
 
     ${calc.uncategorized.length ? html`<div class="nudge">🏷️ <span><b>${calc.uncategorized.length} transaction${calc.uncategorized.length === 1 ? '' : 's'}</b> need a category so the budget stays accurate.</span><button class="btn small" data-go="transactions?unc">Sort them</button></div>` : ''}
 
+    ${spendHero(ctx, lts)}
+
     ${goalSpotlight(ctx)}
 
     <div class="halves">${halfCard(ctx, m, 1)}${halfCard(ctx, m, 2)}</div>
 
     <div class="grid g-4 mt">
-      <section class="card stat stat-hero">
-        <div class="label">Safe to spend · ${shortDate(lts.range[0])}–${Number(lts.range[1].slice(8))} <span class="info" title="${leftLine(lts).s.replace(/<[^>]+>/g, '')}. Truly free money: bills, goal savings and everyday essentials are already taken out.">i</span></div>
-        <div class="value" style="color:${lts.left < 0 ? '#b42d2e' : 'var(--navy)'}">${money(lts.left, { whole: true })}</div>
-        <div class="foot">${lts.income ? leftLine(lts) : html`No paychecks found in the bank yet`}</div>
-        ${essentialBars(lts)}
+      <section class="card stat">
+        <div class="label">Left in bills · this half</div>
+        <div class="value">${money(calc.halfSummary(m, calc.currentHalf()).left, { whole: true })}</div>
+        <div class="foot">${calc.halfSummary(m, calc.currentHalf()).bills.filter((b) => !calc.payment(b, m)).length} bills still to pay</div>
       </section>
       <section class="card stat">
         <div class="label">Spent in ${monthName(m, { month: 'long' })}</div>

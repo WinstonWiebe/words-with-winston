@@ -8,8 +8,14 @@ export function makeCalc(data) {
   const isSpend = (t) => kindOf(t) === 'expense';
   const isIncome = (t) => kindOf(t) === 'income';
   const visibleAccounts = new Set(data.accounts.filter((a) => !a.hidden).map((a) => a.id));
+  // A split charge counts as its parts (each with its own category, and business or not).
+  const splitParts = (t) => { try { return JSON.parse(t.splits); } catch { return null; } };
+  const parts = data.transactions.flatMap((t) => {
+    const ps = t.splits && splitParts(t);
+    return ps && ps.length ? ps.map((p, i) => ({ ...t, amount: p.amount, category_id: p.category_id, business: p.business || t.business, splitOf: t.id, splitIndex: i })) : [t];
+  });
   // Household numbers leave out Golden Doodle business transactions; those live on the Business page.
-  const counted = data.transactions.filter((t) => !t.business && (t.account_id === null || visibleAccounts.has(t.account_id)));
+  const counted = parts.filter((t) => !t.business && (t.account_id === null || visibleAccounts.has(t.account_id)));
 
   const inMonth = (month) => counted.filter((t) => t.date.startsWith(month));
   const spendOf = (txns) => -txns.filter(isSpend).reduce((s, t) => s + t.amount, 0);
@@ -231,7 +237,7 @@ export function makeCalc(data) {
   // ----- Golden Doodle of the Ozarks -----
   // period: 'YYYY' or 'YYYY-MM'. Transfers (e.g. moving money to savings) are not income or expenses.
   function business(period) {
-    const txns = data.transactions.filter((t) => t.business && t.date.startsWith(period));
+    const txns = parts.filter((t) => t.business && t.date.startsWith(period));
     const real = txns.filter((t) => catById.get(t.category_id)?.kind !== 'transfer');
     const income = real.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
     const expenses = -real.filter((t) => t.amount < 0).reduce((s, t) => s + t.amount, 0);
@@ -255,6 +261,6 @@ export function makeCalc(data) {
   return {
     catById, kindOf, isSpend, isIncome, inMonth, spendOf, incomeOf, byCategory, cumulative,
     dueDate, half, payment, billStatus, halfSummary, currentHalf, halfRange, halfLabel, split, leftToSpend, featuredGoal, goalPlans, paycheckPlan, incomeFor, payTxns, isBonus, prevHalf, nextHalf, isBillTxn,
-    business, cash, checking, debt, invest, netWorth, safeToSpend, monthlyTrend, uncategorized, counted,
+    business, cash, checking, debt, invest, netWorth, safeToSpend, monthlyTrend, uncategorized, counted, splitParts,
   };
 }

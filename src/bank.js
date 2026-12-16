@@ -160,7 +160,7 @@ export async function syncBank(env) {
     // Pending charges get new ids when they post, so replace them on every sync. Keep any category you
     // gave a pending one (e.g. marking a deposit as a bonus) by carrying it to the matching new charge.
     const oldPending = (await db.prepare(
-      `SELECT amount, date, category_id, business FROM transactions WHERE account_id = ? AND pending = 1 AND source = 'simplefin'`
+      `SELECT amount, date, category_id, business, splits FROM transactions WHERE account_id = ? AND pending = 1 AND source = 'simplefin'`
     ).bind(acct.id).all()).results;
     const carryOver = (amount, date) => {
       const day = Date.parse(date);
@@ -186,10 +186,10 @@ export async function syncBank(env) {
       const prior = carryOver(amount, date);
       const cat = prior ? prior.category_id : categorize(description, amount);
       stmts.push(db.prepare(
-        `INSERT INTO transactions (account_id, ext_id, date, amount, description, category_id, pending, source, created_at, business)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'simplefin', ?, ?)
+        `INSERT INTO transactions (account_id, ext_id, date, amount, description, category_id, pending, source, created_at, business, splits)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'simplefin', ?, ?, ?)
          ON CONFLICT(account_id, ext_id) DO UPDATE SET amount = excluded.amount, date = excluded.date, pending = excluded.pending`
-      ).bind(acct.id, t.id, date, amount, description, cat, pending, now, acct.business || (prior ? prior.business : categorize.isBusiness(description, cat)) ? 1 : 0));
+      ).bind(acct.id, t.id, date, amount, description, cat, pending, now, acct.business || (prior ? prior.business : categorize.isBusiness(description, cat)) ? 1 : 0, prior?.splits ?? null));
     }
     for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
   }
@@ -252,7 +252,7 @@ export async function matchBills(db) {
 export async function mergeManual(db) {
   const since = new Date(Date.now() - 45 * 864e5).toISOString().slice(0, 10);
   const manual = (await db.prepare(
-    `SELECT id, account_id, date, amount, category_id, business, notes, created_at FROM transactions
+    `SELECT id, account_id, date, amount, category_id, business, notes, splits, created_at FROM transactions
      WHERE source = 'manual' AND date >= ? ORDER BY date`).bind(since).all()).results;
   const claimed = new Set();
   for (const m of manual) {
@@ -267,7 +267,7 @@ export async function mergeManual(db) {
     claimed.add(hit.id);
     await db.batch([
       db.prepare(`UPDATE transactions SET category_id = COALESCE(?, category_id), business = MAX(business, ?),
-                  notes = COALESCE(notes, ?) WHERE id = ?`).bind(m.category_id, m.business, m.notes, hit.id),
+                  notes = COALESCE(notes, ?), splits = COALESCE(splits, ?) WHERE id = ?`).bind(m.category_id, m.business, m.notes, m.splits, hit.id),
       db.prepare('DELETE FROM transactions WHERE id = ?').bind(m.id),
     ]);
   }

@@ -356,6 +356,46 @@ route('POST', '/api/transactions', async ({ db, user, body }) => {
   return json({ id: res.meta.last_row_id });
 });
 
+// Change many at once: { ids: [...], category_id?, business? }.
+route('POST', '/api/transactions/bulk', async ({ db, body }) => {
+  const ids = (Array.isArray(body.ids) ? body.ids : []).map(int).filter((n) => n > 0).slice(0, 1000);
+  if (!ids.length) bad('Pick some transactions.');
+  const sets = [], args = [];
+  if ('category_id' in body) {
+    const cat = int(body.category_id);
+    sets.push('category_id = ?', 'splits = NULL'); args.push(cat);
+    if ((await catScope(db, cat)) === 'business') { sets.push('business = 1'); }
+  }
+  if ('business' in body) { sets.push('business = ?'); args.push(body.business ? 1 : 0); }
+  if (!sets.length) bad('Nothing to change.');
+  const stmts = [];
+  for (let i = 0; i < ids.length; i += 90) {
+    const chunk = ids.slice(i, i + 90);
+    stmts.push(db.prepare(`UPDATE transactions SET ${sets.join(', ')} WHERE id IN (${chunk.map(() => '?').join(',')})`).bind(...args, ...chunk));
+  }
+  await db.batch(stmts);
+  return json({ updated: ids.length });
+});
+
+// Split one charge across categories, or pass splits: null to undo.
+route('PUT', '/api/transactions/:id/splits', async ({ db, params, body }) => {
+  const t = await db.prepare('SELECT * FROM transactions WHERE id = ?').bind(params.id).first();
+  if (!t) throw new HttpError(404, 'Transaction not found.');
+  if (!body.splits) {
+    await db.prepare('UPDATE transactions SET splits = NULL WHERE id = ?').bind(t.id).run();
+    return json({ ok: true });
+  }
+  const parts = (Array.isArray(body.splits) ? body.splits : []).slice(0, 12).map((p) => ({ category_id: int(p.category_id), amount: Math.abs(cents(p.amount) ?? 0) * Math.sign(t.amount) })).filter((p) => p.amount);
+  if (parts.length < 2) bad('A split needs at least two parts.');
+  const sum = parts.reduce((s, p) => s + p.amount, 0);
+  if (sum !== t.amount) bad(`The parts add up to ${(Math.abs(sum) / 100).toFixed(2)}, but the charge is ${(Math.abs(t.amount) / 100).toFixed(2)}.`);
+  for (const p of parts) p.business = (await catScope(db, p.category_id)) === 'business' ? 1 : 0;
+  // The biggest part's category becomes the charge's main category.
+  const main = [...parts].sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount))[0];
+  await db.prepare('UPDATE transactions SET splits = ?, category_id = ? WHERE id = ?').bind(JSON.stringify(parts), main.category_id, t.id).run();
+  return json({ ok: true });
+});
+
 route('PATCH', '/api/transactions/:id', async ({ db, params, body }) => {
   const t = await db.prepare('SELECT * FROM transactions WHERE id = ?').bind(params.id).first();
   if (!t) throw new HttpError(404, 'Transaction not found.');

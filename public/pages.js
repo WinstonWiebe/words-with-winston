@@ -221,6 +221,50 @@ export function bindBills(el, ctx) {
 }
 
 // ---------- transaction editing ----------
+// Split one charge across categories (a Target run: groceries + household + dog food).
+export function splitForm(ctx, t) {
+  const { data, calc } = ctx;
+  const total = Math.abs(t.amount);
+  const existing = calc.splitParts(t);
+  const start = existing ? existing.map((p) => ({ cat: p.category_id, amt: Math.abs(p.amount) })) : [{ cat: t.category_id, amt: total }, { cat: null, amt: 0 }];
+  const rowHtml = (p) => html`<div class="split-row"><select data-sp-cat aria-label="Category"><option value="">Pick a category…</option>${catOptions(data, p.cat)}</select><input data-sp-amt inputmode="decimal" value="${p.amt ? dollars(p.amt) : ''}" placeholder="0.00" aria-label="Amount"><button type="button" class="icon-btn" data-sp-del aria-label="Remove">${icon('x', 15)}</button></div>`;
+  openForm({
+    title: 'Split this charge',
+    intro: `${t.description} · ${money(total)} on ${shortDate(t.date)}. Each part counts toward its own category and budget.`,
+    fields: [],
+    extra: html`<div id="spRows">${start.map(rowHtml)}</div>
+      <button type="button" class="btn small" id="spAdd">${icon('plus', 14)} Add a part</button>
+      <div class="split-left" id="spLeft"></div>`,
+    submitLabel: 'Save split',
+    deleteLabel: 'Undo split',
+    onDelete: existing ? async () => { await api(`/api/transactions/${t.id}/splits`, { method: 'PUT', body: { splits: null } }); toast('Split removed'); ctx.refresh(); } : null,
+    onSubmit: async () => {
+      const parts = $$('#spRows .split-row').map((r) => ({ category_id: $('[data-sp-cat]', r).value || null, amount: parseFloat(($('[data-sp-amt]', r).value || '0').replace(/[$,]/g, '')) || 0 })).filter((p) => p.amount);
+      if (parts.some((p) => !p.category_id)) throw new Error('Pick a category for each part.');
+      await api(`/api/transactions/${t.id}/splits`, { method: 'PUT', body: { splits: parts } });
+      toast(`Split into ${parts.length} parts`);
+      ctx.refresh();
+    },
+  });
+  const rows = $('#spRows');
+  const left = () => {
+    const used = $$('[data-sp-amt]', rows).reduce((s, i) => s + Math.round((parseFloat(i.value.replace(/[$,]/g, '')) || 0) * 100), 0);
+    const diff = total - used;
+    $('#spLeft').innerHTML = diff === 0 ? '<span class="ok">✓ Adds up to the full charge</span>' : `<span class="bad">${money(Math.abs(diff))} ${diff > 0 ? 'left to assign' : 'too much'}</span>`;
+  };
+  const wire = (r) => {
+    $('[data-sp-amt]', r).addEventListener('input', left);
+    $('[data-sp-del]', r).addEventListener('click', () => { if ($$('.split-row', rows).length > 2) { r.remove(); left(); } });
+  };
+  $$('.split-row', rows).forEach(wire);
+  $('#spAdd').addEventListener('click', () => {
+    const used = $$('[data-sp-amt]', rows).reduce((s, i) => s + Math.round((parseFloat(i.value.replace(/[$,]/g, '')) || 0) * 100), 0);
+    rows.insertAdjacentHTML('beforeend', rowHtml({ cat: null, amt: Math.max(0, total - used) }).s);
+    wire(rows.lastElementChild); left();
+  });
+  left();
+}
+
 export function txnForm(ctx, t, presetBusiness = false) {
   const { data, refresh } = ctx;
   const isBank = t && t.source === 'simplefin';
@@ -462,7 +506,7 @@ export async function syncNow(btn, ctx) {
 }
 
 // ---------- TRANSACTIONS ----------
-export const txState = { q: '', month: '', cat: '', acct: '', scope: '', limit: 200 };
+export const txState = { q: '', month: '', cat: '', acct: '', scope: '', limit: 200, sel: new Set() };
 const transactions = {
   render(ctx) {
     const { data, calc } = ctx;
@@ -472,7 +516,7 @@ const transactions = {
     const q = txState.q.toLowerCase();
     const list = data.transactions.filter((t) =>
       (!txState.month || t.date.startsWith(txState.month)) &&
-      (!txState.cat || (txState.cat === 'none' ? t.category_id === null : String(t.category_id) === txState.cat)) &&
+      (!txState.cat || (txState.cat === 'none' ? t.category_id === null : String(t.category_id) === txState.cat || (calc.splitParts(t) || []).some((p) => String(p.category_id) === txState.cat))) &&
       (!txState.acct || String(t.account_id) === txState.acct) &&
       (!txState.scope || (txState.scope === 'business' ? t.business : !t.business)) &&
       (!q || t.description.toLowerCase().includes(q) || (t.notes || '').toLowerCase().includes(q) || String(Math.abs(t.amount) / 100).includes(q)));
@@ -496,16 +540,26 @@ const transactions = {
         <select id="fScope"><option value="">Household + business</option><option value="household" ${txState.scope === 'household' ? raw('selected') : ''}>🏡 Household only</option><option value="business" ${txState.scope === 'business' ? raw('selected') : ''}>🐾 Business only</option></select>
         ${data.accounts.length > 1 ? html`<select id="fAcct"><option value="">All accounts</option>${data.accounts.map((a) => html`<option value="${a.id}" ${String(a.id) === txState.acct ? raw('selected') : ''}>${a.name}</option>`)}</select>` : ''}
       </div>
+      <div class="bulkbar ${txState.sel.size ? 'show' : ''}" id="bulkbar">
+        <b id="selCount">${txState.sel.size} selected</b>
+        <select id="bulkCat" aria-label="Category for selected"><option value="">Set category…</option>${catOptions(data, null)}</select>
+        <button class="btn small" id="bulkBiz">🐾 Mark business</button>
+        <button class="btn small" id="bulkHome">🏡 Mark household</button>
+        <button class="btn small ghost" id="bulkClear">Clear</button>
+      </div>
       ${shown.length ? html`<div class="table-wrap"><table class="tx">
-        <thead><tr><th>Date</th><th>Description</th><th>Category</th><th class="amt">Amount</th></tr></thead>
+        <thead><tr><th class="ck"><input type="checkbox" id="selAll" aria-label="Select all shown" ${shown.length && shown.every((t) => txState.sel.has(t.id)) ? raw('checked') : ''}></th><th>Date</th><th>Description</th><th>Category</th><th class="amt">Amount</th></tr></thead>
         <tbody>${shown.map((t) => {
-          const head = t.date !== lastDate ? html`<tr class="daygroup"><td colspan="4">${longDate(t.date)}</td></tr>` : '';
+          const head = t.date !== lastDate ? html`<tr class="daygroup"><td colspan="5">${longDate(t.date)}</td></tr>` : '';
           lastDate = t.date;
-          return html`${head}<tr class="row" data-txn="${t.id}">
+          const ps = calc.splitParts(t);
+          return html`${head}<tr class="row ${txState.sel.has(t.id) ? 'sel' : ''}" data-txn="${t.id}">
+            <td class="ck"><input type="checkbox" data-sel="${t.id}" aria-label="Select" ${txState.sel.has(t.id) ? raw('checked') : ''}></td>
             <td class="date">${shortDate(t.date)}</td>
             <td class="desc">${t.description}${bizBadge(t)}<small>${[accountName(data, t.account_id), t.pending ? 'Pending' : '', t.notes, t.created_by_name && t.source === 'manual' ? 'added by ' + t.created_by_name : ''].filter(Boolean).join(' · ')}</small></td>
-            <td><select class="cat ${t.category_id ? '' : 'none'}" data-cat="${t.id}" aria-label="Category">${catOptions(data, t.category_id)}</select></td>
-            <td class="amt ${t.amount > 0 ? 'in' : ''}">${money(t.amount, { sign: true })}</td></tr>`;
+            <td>${ps ? html`<div class="split-list" title="Split charge, click to edit">${ps.map((p) => html`<span>${calc.catById.get(p.category_id)?.icon || '❔'} ${calc.catById.get(p.category_id)?.name || 'Uncategorized'} <b>${money(Math.abs(p.amount))}</b></span>`)}</div>`
+              : html`<select class="cat ${t.category_id ? '' : 'none'}" data-cat="${t.id}" aria-label="Category">${catOptions(data, t.category_id)}</select>`}</td>
+            <td class="amt ${t.amount > 0 ? 'in' : ''}">${money(t.amount, { sign: true })}<button class="split-btn" data-split="${t.id}" title="Split across categories">Split</button></td></tr>`;
         })}</tbody></table></div>
         ${list.length > shown.length ? html`<div style="text-align:center;margin-top:14px"><button class="btn" id="more">Show more (${list.length - shown.length} left)</button></div>` : ''}`
         : html`<div class="empty">${data.transactions.length ? 'Nothing matches these filters.' : 'No transactions yet. Connect your bank in Settings, import a CSV, or add one by hand.'}</div>`}
@@ -516,13 +570,46 @@ const transactions = {
     const q = $('#q', el);
     let t;
     q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { txState.q = q.value; re(); const n = $('#q'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); });
-    $('#fMonth', el).addEventListener('change', (e) => { txState.month = e.target.value; re(); });
+    $('#fMonth', el).addEventListener('change', (e) => { txState.month = e.target.value; txState.sel.clear(); re(); });
     $('#fCat', el).addEventListener('change', (e) => { txState.cat = e.target.value; re(); });
     $('#fAcct', el)?.addEventListener('change', (e) => { txState.acct = e.target.value; re(); });
     $('#fScope', el).addEventListener('change', (e) => { txState.scope = e.target.value; re(); });
     $('#more', el)?.addEventListener('click', () => { txState.limit += 200; re(); });
     $('#addTxn', el).addEventListener('click', () => txnForm(ctx));
     $('#importCsv', el).addEventListener('click', () => csvImport(ctx));
+    // Select rows, then change them all at once.
+    const syncBar = () => {
+      $('#bulkbar', el).classList.toggle('show', txState.sel.size > 0);
+      $('#selCount', el).textContent = `${txState.sel.size} selected`;
+    };
+    $$('input[data-sel]', el).forEach((c) => {
+      c.addEventListener('click', (e) => e.stopPropagation());
+      c.addEventListener('change', () => {
+        const id = Number(c.dataset.sel);
+        if (c.checked) txState.sel.add(id); else txState.sel.delete(id);
+        c.closest('tr').classList.toggle('sel', c.checked);
+        syncBar();
+      });
+    });
+    $('#selAll', el)?.addEventListener('change', (e) => {
+      $$('input[data-sel]', el).forEach((c) => { c.checked = e.target.checked; c.dispatchEvent(new Event('change')); });
+    });
+    const bulk = async (body, msg) => {
+      try {
+        const r = await api('/api/transactions/bulk', { method: 'POST', body: { ids: [...txState.sel], ...body } });
+        toast(`${msg} ${r.updated} transaction${r.updated === 1 ? '' : 's'}`);
+        txState.sel.clear();
+        ctx.refresh();
+      } catch (err) { toast(err.message, true); }
+    };
+    $('#bulkCat', el).addEventListener('change', (e) => { if (e.target.value) bulk({ category_id: Number(e.target.value) }, 'Categorized'); });
+    $('#bulkBiz', el).addEventListener('click', () => bulk({ business: true }, 'Marked business:'));
+    $('#bulkHome', el).addEventListener('click', () => bulk({ business: false }, 'Marked household:'));
+    $('#bulkClear', el).addEventListener('click', () => { txState.sel.clear(); re(); });
+    $$('[data-split]', el).forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      splitForm(ctx, ctx.data.transactions.find((x) => x.id === Number(b.dataset.split)));
+    }));
     $$('select[data-cat]', el).forEach((s) => s.addEventListener('change', async () => {
       const id = Number(s.dataset.cat);
       const txn = ctx.data.transactions.find((x) => x.id === id);
@@ -1076,7 +1163,7 @@ const business = {
         ${b.txns.length ? html`<div class="table-wrap"><table class="tx"><thead><tr><th>Date</th><th>Description</th><th>Category</th><th class="amt">Amount</th></tr></thead><tbody>
           ${b.txns.map((t) => html`<tr class="row" data-txn="${t.id}"><td class="date">${shortDate(t.date)}</td>
             <td class="desc">${t.description}<small>${[accountName(data, t.account_id), t.notes].filter(Boolean).join(' · ')}</small></td>
-            <td><select class="cat ${t.category_id ? '' : 'none'}" data-bizcat="${t.id}" aria-label="Category">${catOptions(data, t.category_id)}</select></td>
+            <td>${t.splitOf ? html`<span class="pill">split</span> ${catLabel(ctx.calc.catById.get(t.category_id))}` : html`<select class="cat ${t.category_id ? '' : 'none'}" data-bizcat="${t.id}" aria-label="Category">${catOptions(data, t.category_id)}</select>`}</td>
             <td class="amt ${t.amount > 0 ? 'in' : ''}">${money(t.amount, { sign: true })}</td></tr>`)}
         </tbody></table></div>`
           : html`<div class="empty">No business transactions ${period.length === 4 ? 'this year' : 'this month'} yet.</div>`}

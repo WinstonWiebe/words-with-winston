@@ -1,7 +1,7 @@
 // Database schema. Applied automatically on the first request (see ensureSchema in worker.js).
 // All money is stored in integer cents; negative transaction amounts are money out.
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export const SCHEMA = `CREATE TABLE IF NOT EXISTS users (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -171,5 +171,9 @@ export const MIGRATIONS = {
       user_id INTEGER REFERENCES users(id) ON DELETE SET NULL
     )`,
     `CREATE INDEX IF NOT EXISTS goal_contributions_date ON goal_contributions (date)`,
+  ],
+  4: [
+    // One charge split across categories: JSON [{ category_id, amount }] with amounts summing to the charge.
+    `ALTER TABLE transactions ADD COLUMN splits TEXT`,
   ],
 };

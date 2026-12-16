@@ -604,3 +604,19 @@ table.subs tr.muted td { color: var(--ink-3); } table.subs tr.muted b { font-wei
 .sub-act .btn { margin-left: 4px; }
 .btn.on { background: #e3f4e5; border-color: #b8dfbe; color: var(--good-text); }
 .btn.danger { background: #fbe5e5; border-color: #efc2c2; color: #a42a2b; }
+
+/* bulk edit + splits */
+.bulkbar { display: none; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 12px; border-radius: 12px; background: var(--navy); color: #fff; position: sticky; top: 8px; z-index: 5; }
+.bulkbar.show { display: flex; }
+.bulkbar select { max-width: 240px; }
+table.tx th.ck, table.tx td.ck { width: 28px; padding-right: 0; }
+table.tx td.ck input, table.tx th.ck input { width: 16px; height: 16px; accent-color: var(--navy); cursor: pointer; }
+table.tx tr.sel td { background: #f6f0e1; }
+.split-btn { visibility: hidden; margin-left: 8px; font: inherit; font-size: 11.5px; font-weight: 600; color: var(--ink-2); background: #f0ede5; border: 0; border-radius: 6px; padding: 2px 8px; cursor: pointer; }
+table.tx tr.row:hover .split-btn { visibility: visible; }
+.split-list { display: grid; gap: 2px; font-size: 12.5px; }
+.split-list b { font-weight: 600; margin-left: 4px; }
+.split-row { display: grid; grid-template-columns: 1fr 110px 32px; gap: 8px; margin-bottom: 8px; }
+.split-row input { text-align: right; }
+.split-left { font-size: 13px; margin-top: 4px; }
+.split-left .ok { color: var(--good-text); } .split-left .bad { color: #b42d2e; }

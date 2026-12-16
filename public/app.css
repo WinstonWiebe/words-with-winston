@@ -625,3 +625,47 @@ table.tx tr.row:hover .split-btn { visibility: visible; }
 .fitline b { color: #fff; }
 .fitline .res b { color: #8fe0a0; }
 .fitline.over .res b { color: #ff9b9b; }
+
+/* monthly report */
+.report { background: #fff; max-width: 920px; margin: 0 auto; padding: 40px 48px 28px; border-radius: 6px; box-shadow: var(--shadow); color: var(--ink); position: relative; }
+.report::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 6px; background: linear-gradient(90deg, var(--navy) 0 70%, var(--brass) 70%); border-radius: 6px 6px 0 0; }
+.r-head { display: grid; grid-template-columns: auto 1fr auto; gap: 16px; align-items: center; padding-bottom: 18px; border-bottom: 2px solid var(--brass); }
+.r-house { font-family: var(--serif); font-size: 30px; font-weight: 600; color: var(--navy); line-height: 1.1; }
+.r-kicker { font-size: 11px; letter-spacing: .18em; text-transform: uppercase; color: var(--brass); font-weight: 600; margin-top: 4px; }
+.r-month { text-align: right; font-family: var(--serif); font-size: 26px; color: var(--navy); line-height: 1.1; }
+.r-month small { display: block; font-family: var(--sans); font-size: 12px; color: var(--ink-3); letter-spacing: .08em; }
+.r-kpis { display: grid; grid-template-columns: repeat(4, 1fr); margin: 22px 0 8px; background: var(--navy); border-radius: 12px; color: #fff; }
+.r-kpis > div { padding: 14px 18px; border-left: 1px solid rgba(255, 255, 255, .12); display: grid; }
+.r-kpis > div:first-child { border-left: 0; }
+.r-kpis span { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--brass-2); font-weight: 600; }
+.r-kpis b { font-size: 26px; letter-spacing: -.02em; }
+.r-kpis small { color: #9aa6b8; font-size: 12px; }
+.report .r-kpis .pos { color: #8fe0a0; } .report .r-kpis .neg { color: #ff9b9b; }
+.report h3 { font-family: var(--serif); font-size: 17px; color: var(--navy); margin: 20px 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.r-cols { display: grid; grid-template-columns: 1.35fr 1fr; gap: 32px; }
+.r-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.r-table th { text-align: left; font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); padding: 4px 6px; font-weight: 600; }
+.r-table td { padding: 5px 6px; border-bottom: 1px solid #f0ede5; position: relative; }
+.r-table td.num, .r-table th.num { text-align: right; white-space: nowrap; }
+.r-table .up { color: #b42d2e; } .r-table .down { color: var(--good-text); }
+.r-table .neg, .report .neg { color: #b42d2e; } .report .pos { color: var(--good-text); }
+.r-bar { position: absolute; left: 0; bottom: 0; height: 2px; width: var(--w); background: var(--brass); opacity: .55; }
+.r-date { color: var(--ink-3); width: 60px; }
+.r-notes { margin: 0; padding-left: 0; list-style: none; display: grid; gap: 6px; font-size: 13px; }
+.r-notes li { padding: 7px 10px; background: #faf6ec; border-left: 3px solid var(--brass); border-radius: 0 8px 8px 0; }
+.r-line { margin: 0; font-size: 13.5px; }
+.r-goal { display: grid; grid-template-columns: 1fr auto; font-size: 13px; gap: 2px 8px; margin-bottom: 8px; }
+.r-prog { grid-column: 1 / -1; height: 5px; background: #efebe1; border-radius: 9px; overflow: hidden; }
+.r-prog i { display: block; height: 100%; background: linear-gradient(90deg, var(--brass), var(--brass-2)); }
+.r-foot { display: flex; justify-content: space-between; margin-top: 26px; padding-top: 12px; border-top: 2px solid var(--brass); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); }
+@media print {
+  @page { size: letter; margin: 0.45in; }
+  body, html { background: #fff !important; }
+  .side, .mobile-top, .tabbar, .no-print, .fab, .nudge, #toast { display: none !important; }
+  .shell { display: block !important; position: static !important; height: auto !important; }
+  .shell > .scroller { overflow: visible !important; }
+  main.content { padding: 0 !important; }
+  .report { box-shadow: none; max-width: none; padding: 0; zoom: .84; }
+  .report::before { display: none; }
+  .r-kpis, .r-notes li, .r-prog i, .r-bar { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}

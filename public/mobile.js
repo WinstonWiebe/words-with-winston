@@ -1,6 +1,7 @@
 // Phone version: fewer, bigger numbers you can read at a glance, plus the everyday edits
 // (check off a bill, categorize a charge, add a transaction, add to a goal).
 // Budgets, categories, rules, CSV import, charts and household setup live on the laptop version.
+import { transferPlan } from './transfers.js';
 import { html, icon, $, $$, api, toast, money, today, thisMonth, addMonths, daysIn, monthName, shortDate, longDate, ordinal, ago, parseDate } from './lib.js';
 import {
   halfCard, billRow, billForm, bindBills, txnForm, txMini, bindCommon, syncNow, catLabel, pct, txState, greeting, TYPE_ICON,
@@ -41,6 +42,8 @@ const home = {
       ${essentialBars(lts)}
     </section>
     <div class="m-goal">${goalSpotlight(ctx)}</div>
+    ${(() => { const tp = transferPlan(ctx.data, ctx.calc); return tp.todo.length && tp.doneCount < tp.todo.length
+      ? html`<a class="nudge" href="#/transfers">🔁 <span><b>Payday transfers</b> · ${tp.doneCount} of ${tp.todo.length} done</span><span style="margin-left:auto">›</span></a>` : ''; })()}
 
     <div class="m-tiles">
       <a class="m-tile" href="#/bills"><span class="lbl">Left in bills · ${rangeLabel}</span><b>${half.total && !half.left ? 'All paid ✓' : money(half.left, { whole: true })}</b>
@@ -187,6 +190,7 @@ const more = {
     return html`
     <div class="m-greet"><h1>More</h1></div>
     <section class="card m-card m-tight"><ul class="m-links">
+      <li><a href="#/transfers">🔁 Payday transfers<span>›</span></a></li>
       <li><a href="#/business">🐾 ${bizName(data)}<span>›</span></a></li>
       <li><a href="#/goals">🎯 Savings goals<span>›</span></a></li>
       <li><a href="#/budget">🥧 Budget<span>›</span></a></li>

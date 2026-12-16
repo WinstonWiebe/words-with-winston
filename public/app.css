@@ -669,3 +669,26 @@ table.tx tr.row:hover .split-btn { visibility: visible; }
   .report::before { display: none; }
   .r-kpis, .r-notes li, .r-prog i, .r-bar { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+/* payday transfers */
+.tr-list { list-style: none; margin: 0; padding: 0; }
+.tr-line { display: grid; grid-template-columns: 34px 1fr auto; gap: 12px; align-items: start; padding: 14px 4px; border-bottom: 1px solid var(--line); }
+.tr-line:last-child { border-bottom: 0; }
+.tr-box { width: 28px; height: 28px; border-radius: 8px; border: 2px solid var(--brass); background: #fff; color: #fff; font-weight: 700; font-size: 15px; display: grid; place-items: center; cursor: pointer; padding: 0; }
+.tr-line.done .tr-box { background: var(--good, #1f7a43); border-color: var(--good, #1f7a43); }
+.tr-box.static { cursor: default; border-color: var(--line); color: var(--ink-3); background: #faf8f3; }
+.tr-line.stays .tr-box.static { color: var(--good-text, #1f7a43); }
+.tr-what { font-weight: 600; }
+.tr-route { font-size: 13.5px; color: var(--ink-2); margin-top: 2px; }
+.tr-route .arrow { color: var(--brass); font-weight: 700; padding: 0 2px; }
+.tr-note { font-size: 12.5px; color: var(--ink-3); margin-top: 4px; }
+.tr-note.good { color: var(--good-text, #1f7a43); }
+.tr-amt { font-weight: 700; font-size: 17px; white-space: nowrap; }
+.tr-line.done .tr-what, .tr-line.done .tr-amt { color: var(--ink-3); }
+.tr-line.done:not(.stays) .tr-amt { text-decoration: line-through; }
+.tr-line.optional { opacity: .85; }
+.tr-line .btn.small { margin-top: 8px; }
+.tr-count { font-size: 15px; color: var(--ink-2); }
+.warn-card { background: #fff7e6; border-left: 4px solid var(--brass); }
+@media (max-width: 860px) { .no-mobile { display: none; } }
+.only-mobile { display: none; } @media (max-width: 860px) { .only-mobile { display: inline; } }

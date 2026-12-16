@@ -210,6 +210,19 @@ export function makeCalc(data) {
     try { return JSON.parse(data.settings.paycheck_plan || '{}'); } catch { return {}; }
   }
 
+  // Where this half's pay lands, by account: { received, expected, bonus } in cents.
+  function incomeByAccount(month, which) {
+    const [a, z] = payWindow(month, which);
+    const by = new Map();
+    const get = (id) => { if (!by.has(id)) by.set(id, { received: 0, expected: 0, bonus: 0, firstDate: null }); return by.get(id); };
+    for (const t of payTxns) if (t.date >= a && t.date <= z) {
+      const r = get(t.account_id);
+      if (isBonus(t)) r.bonus += t.amount; else r.received += t.amount;
+      if (!r.firstDate || t.date < r.firstDate) r.firstDate = t.date;
+    }
+    for (const p of incomeFor(month, which).pending) if (p.account) get(p.account.id).expected += p.amount;
+    return by;
+  }
   function leftToSpend(month = thisMonth(), which = currentHalf()) {
     const s = halfSummary(month, which);
     const [a, b] = halfRange(month, which);
@@ -260,7 +273,7 @@ export function makeCalc(data) {
 
   return {
     catById, kindOf, isSpend, isIncome, inMonth, spendOf, incomeOf, byCategory, cumulative,
-    dueDate, half, payment, billStatus, halfSummary, currentHalf, halfRange, halfLabel, split, leftToSpend, featuredGoal, goalPlans, paycheckPlan, incomeFor, payTxns, isBonus, prevHalf, nextHalf, isBillTxn,
+    dueDate, half, payment, billStatus, halfSummary, currentHalf, halfRange, halfLabel, split, leftToSpend, featuredGoal, goalPlans, paycheckPlan, incomeFor, incomeByAccount, payTxns, isBonus, prevHalf, nextHalf, isBillTxn,
     business, cash, checking, debt, invest, netWorth, safeToSpend, monthlyTrend, uncategorized, counted, splitParts,
   };
 }

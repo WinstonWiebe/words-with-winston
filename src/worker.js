@@ -11,7 +11,7 @@ import { addMonths, thisMonth } from '../public/lib.js';
 import { claimSetupToken, syncBank, getSetting, setSetting, makeCategorizer, matchBills, normalize } from './bank.js';
 
 const MAX_USERS = 4;
-const PUBLIC_SETTINGS = ['split_day', 'paycheck_plan', 'debt_plan', 'sub_review', 'business_name', 'household_name', 'cushion', 'timezone', 'last_sync_at', 'last_sync_error', 'start_day', 'report_email', 'last_report_sent'];
+const PUBLIC_SETTINGS = ['split_day', 'paycheck_plan', 'debt_plan', 'sub_review', 'business_name', 'household_name', 'cushion', 'timezone', 'last_sync_at', 'last_sync_error', 'start_day', 'report_email', 'last_report_sent', 'transfer_plan', 'transfer_done'];
 const MONTHLY_CRON = '0 14 1 * *'; // 8 AM Central on the 1st
 
 class HttpError extends Error {
@@ -263,6 +263,21 @@ route('POST', '/api/report/email', async ({ db, env, body }) => {
 });
 
 route('PATCH', '/api/settings', async ({ db, body }) => {
+  if ('transfer_plan' in body) {
+    const p = body.transfer_plan || {};
+    const id = (v) => (Number.isInteger(v) && v > 0 ? v : null);
+    const goals = {};
+    for (const [k, v] of Object.entries(p.goals || {}).slice(0, 50)) if (id(Number(k)) && id(v)) goals[Number(k)] = v;
+    await setSetting(db, 'transfer_plan', JSON.stringify({ bills: id(p.bills), spending: id(p.spending), savings: id(p.savings), mortgage: id(p.mortgage), essentials: p.essentials !== false, goals }));
+  }
+  if ('transfer_done' in body) {
+    const out = {};
+    for (const [k, v] of Object.entries(body.transfer_done || {}).slice(-3)) {
+      if (!/^\d{4}-\d{2}-[12]$/.test(k) || typeof v !== 'object' || !v) continue;
+      out[k] = Object.fromEntries(Object.keys(v).slice(0, 50).map((x) => [String(x).slice(0, 60), 1]));
+    }
+    await setSetting(db, 'transfer_done', JSON.stringify(out));
+  }
   if ('report_email' in body) await setSetting(db, 'report_email', body.report_email ? 'on' : 'off');
   for (const key of ['household_name', 'business_name', 'timezone']) if (key in body) await setSetting(db, key, str(body[key], 80) || null);
   if ('split_day' in body) {

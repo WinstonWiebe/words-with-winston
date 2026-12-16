@@ -157,7 +157,16 @@ export async function syncBank(env) {
     ).bind(a.id, a.name, org, guessType(a.name), balance, available, now).run();
     const acct = await db.prepare(`SELECT id, business FROM accounts WHERE source = 'simplefin' AND ext_id = ?`).bind(a.id).first();
 
-    // Pending charges get new ids when they post, so replace them on every sync.
+    // Pending charges get new ids when they post, so replace them on every sync. Keep any category you
+    // gave a pending one (e.g. marking a deposit as a bonus) by carrying it to the matching new charge.
+    const oldPending = (await db.prepare(
+      `SELECT amount, date, category_id, business FROM transactions WHERE account_id = ? AND pending = 1 AND source = 'simplefin'`
+    ).bind(acct.id).all()).results;
+    const carryOver = (amount, date) => {
+      const day = Date.parse(date);
+      const i = oldPending.findIndex((p) => p.amount === amount && p.category_id != null && Math.abs(Date.parse(p.date) - day) <= 6 * 864e5);
+      return i < 0 ? null : oldPending.splice(i, 1)[0];
+    };
     const stmts = [db.prepare(`DELETE FROM transactions WHERE account_id = ? AND pending = 1 AND source = 'simplefin'`).bind(acct.id)];
     const existing = new Set((await db.prepare(
       `SELECT ext_id FROM transactions WHERE account_id = ? AND pending = 0`
@@ -174,12 +183,13 @@ export async function syncBank(env) {
         continue;
       }
       added++;
-      const cat = categorize(description, amount);
+      const prior = carryOver(amount, date);
+      const cat = prior ? prior.category_id : categorize(description, amount);
       stmts.push(db.prepare(
         `INSERT INTO transactions (account_id, ext_id, date, amount, description, category_id, pending, source, created_at, business)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'simplefin', ?, ?)
          ON CONFLICT(account_id, ext_id) DO UPDATE SET amount = excluded.amount, date = excluded.date, pending = excluded.pending`
-      ).bind(acct.id, t.id, date, amount, description, cat, pending, now, acct.business || categorize.isBusiness(description, cat) ? 1 : 0));
+      ).bind(acct.id, t.id, date, amount, description, cat, pending, now, acct.business || (prior ? prior.business : categorize.isBusiness(description, cat)) ? 1 : 0));
     }
     for (let i = 0; i < stmts.length; i += 50) await db.batch(stmts.slice(i, i + 50));
   }

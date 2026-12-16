@@ -528,3 +528,52 @@ export const report = {
     $('#rPrint', el).addEventListener('click', () => window.print());
   },
 };
+
+// ---------- debt-free target (dashboard card) ----------
+// The monthly payment (all debts together) that clears everything in `months`, using the saved strategy.
+export function debtTarget(data, months = 18) {
+  const { plan, debts } = debtList(data);
+  if (!debts.length) return null;
+  const total = debts.reduce((s, d) => s + d.balance, 0);
+  const minSum = debts.reduce((s, d) => s + d.min, 0);
+  const strategy = plan.strategy || 'avalanche';
+  const fits = (extra) => { const r = simulate(debts, { extra, strategy }); return r.months != null && r.months <= months; };
+  let lo = 0, hi = total + 10000;
+  if (fits(0)) hi = 0;
+  while (hi - lo > 100) { const mid = Math.floor((lo + hi) / 2); if (fits(mid)) hi = mid; else lo = mid; }
+  const extra = Math.ceil(hi / 500) * 500; // round up to $5
+  const target = simulate(debts, { extra, strategy });
+  const now = simulate(debts, { extra: plan.extra || 0, strategy });
+  // Paid toward the cards so far this month (payments showing on the card accounts).
+  const ids = new Set(debts.map((d) => d.accountId).filter(Boolean));
+  const m = thisMonth();
+  const paid = data.transactions.filter((t) => ids.has(t.account_id) && t.amount > 0 && t.date.startsWith(m) && /payment|thank you|autopay/i.test(t.description)).reduce((s, t) => s + t.amount, 0);
+  return {
+    debts, total, minSum, extra, monthly: minSum + extra, months, target, now,
+    by: monthName(addMonths(thisMonth(), months), { month: 'long', year: 'numeric' }),
+    saved: now.months == null ? null : now.totalInterest - target.totalInterest, paid,
+    nowBy: now.months == null ? null : monthName(addMonths(thisMonth(), now.months), { month: 'short', year: 'numeric' }),
+  };
+}
+
+export function debtCard(data, { compact = false } = {}) {
+  const d = debtTarget(data);
+  if (!d) return '';
+  const pct = Math.min(100, Math.round((d.paid / d.monthly) * 100));
+  return html`<a class="card debt-card ${compact ? 'm-card' : ''}" href="#/debt">
+    <div class="dc-top">
+      <div>
+        <div class="dc-kicker">💳 Debt-free by ${d.by}</div>
+        <div class="dc-big">${money(d.monthly, { whole: true })}<span>/month</span></div>
+        <div class="dc-sub">toward ${money(d.total, { whole: true })} owed${d.debts.length > 1 ? ` on ${d.debts.length} debts` : ` on ${d.debts[0].name}`}</div>
+      </div>
+      <div class="dc-side">
+        <div><span>Interest over ${d.months} mo</span><b>${money(d.target.totalInterest, { whole: true })}</b></div>
+        <div><span>At the minimum</span><b>${d.nowBy ? `done ${d.nowBy}` : 'never paid off'}</b></div>
+        ${d.saved > 0 ? html`<div><span>Saves you</span><b class="pos">${money(d.saved, { whole: true })}</b></div>` : ''}
+      </div>
+    </div>
+    <div class="dc-prog"><div class="progress ${pct >= 100 ? 'good' : ''}"><span style="width:${pct}%"></span></div>
+      <span>${money(d.paid, { whole: true })} paid this month${pct >= 100 ? ' ✓' : ` · ${money(Math.max(0, d.monthly - d.paid), { whole: true })} to go`}</span></div>
+  </a>`;
+}

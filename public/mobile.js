@@ -2,6 +2,7 @@
 // (check off a bill, categorize a charge, add a transaction, add to a goal).
 // Budgets, categories, rules, CSV import, charts and household setup live on the laptop version.
 import { transferPlan } from './transfers.js';
+import { debtCard } from './plan.js';
 import { html, icon, $, $$, api, toast, money, today, thisMonth, addMonths, daysIn, monthName, shortDate, longDate, ordinal, ago, parseDate } from './lib.js';
 import {
   halfCard, billRow, billForm, bindBills, txnForm, txMini, bindCommon, syncNow, catLabel, pct, txState, greeting, TYPE_ICON,
@@ -42,6 +43,7 @@ const home = {
       ${essentialBars(lts)}
     </section>
     <div class="m-goal">${goalSpotlight(ctx)}</div>
+    ${debtCard(ctx.data, { compact: true })}
     ${(() => { const tp = transferPlan(ctx.data, ctx.calc); return tp.todo.length && tp.doneCount < tp.todo.length
       ? html`<a class="nudge" href="#/transfers">🔁 <span><b>Payday transfers</b> · ${tp.doneCount} of ${tp.todo.length} done</span><span style="margin-left:auto">›</span></a>` : ''; })()}
 

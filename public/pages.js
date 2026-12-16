@@ -4,6 +4,7 @@ import {
   today, thisMonth, addMonths, daysIn, monthName, shortDate, longDate, ordinal, ago, parseDate,
 } from './lib.js';
 import { lineChart, barChart } from './charts.js';
+import { debtCard } from './plan.js';
 
 const BLUE = '#257de0', ORANGE = '#f47230', GRAY = '#9aa1ab';
 
@@ -141,7 +142,9 @@ export function halfCard(ctx, month, which, { compact = false } = {}) {
   const save = !fg || start < calc.halfRange(thisMonth(), calc.currentHalf())[0] || start >= fg.goal.target_date ? 0
     : isCur ? plans.reduce((x, p) => x + p.reserve, 0) : fg.perCheck;
   const leftover = s.income - s.total - save;
-  const list = compact ? s.bills : s.bills;
+  // Only unpaid bills are listed; paid ones fold into one line you can open (to uncheck a mistake).
+  const list = s.bills.filter((b) => !calc.payment(b, month));
+  const done = s.bills.filter((b) => calc.payment(b, month));
   return html`
   <section class="card half ${isNow ? 'now' : ''}">
     ${isNow ? html`<span class="ribbon">NOW</span>` : ''}
@@ -154,7 +157,9 @@ export function halfCard(ctx, month, which, { compact = false } = {}) {
     <div style="height:12px"></div>
     ${s.income ? html`<div class="plan"><span>Pay <b>${money(s.income - s.extra)}</b>${s.expected ? html` <small>(${money(s.expected, { whole: true })} expected)</small>` : ''}${s.extra ? html` + bonus <b>${money(s.extra)}</b>` : ''} − bills <b>${money(s.total)}</b>${save ? html` − ${plans.length > 1 ? 'goals' : 'goal'} <b>${money(save)}</b>` : ''}</span><span>= <b class="${leftover >= 0 ? 'pos' : 'neg'}">${money(leftover)}</b> ${leftover >= 0 ? (save ? 'to spend' : 'to spend & save') : 'short'}</span></div>` : ''}
     ${list.length ? html`<ul class="bills">${list.map((b) => billRow(ctx, b, month))}</ul>`
+      : done.length ? html`<div class="empty">Everything's paid for this half. 🎉</div>`
       : html`<div class="empty">No bills due ${calc.halfLabel(month, which)} yet.<br><button class="btn small" data-add-bill="${which}">${icon('plus', 14)} Add a bill</button></div>`}
+    ${done.length ? html`<details class="paid-bills"><summary>✓ ${done.length} paid · ${money(s.paid)}</summary><ul class="bills">${done.map((b) => billRow(ctx, b, month))}</ul></details>` : ''}
   </section>`;
 }
 export function billRow(ctx, b, month) {
@@ -353,6 +358,7 @@ const dashboard = {
     ${spendHero(ctx, lts)}
 
     ${goalRow(ctx)}
+    ${debtCard(ctx.data)}
 
     <div class="halves">${halfCard(ctx, m, 1)}${halfCard(ctx, m, 2)}</div>
 

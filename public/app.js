@@ -165,6 +165,15 @@ function pullToRefresh(scroller) {
 }
 window.__ledgerData = () => state.data;
 
+// The home-screen app can report a short CSS height; size the app to the real screen height instead.
+function fitHeight() {
+  const h = Math.max(window.innerHeight, document.documentElement.clientHeight);
+  document.documentElement.style.setProperty('--app-h', h + 'px');
+}
+fitHeight();
+window.addEventListener('resize', fitHeight);
+window.addEventListener('orientationchange', () => setTimeout(fitHeight, 300));
+
 // Reload data and redraw the current page (and the nav badge).
 export async function refresh() {
   try {

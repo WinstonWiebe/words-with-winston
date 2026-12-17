@@ -1,0 +1,28 @@
+{
+  // The Wiebe family archive: photos and home videos at family.wordswithwinston.com.
+  // A separate Worker from the budget site, with its own logins, database and storage,
+  // so family members never have any access to the household ledger.
+  "name": "wiebe-family",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  // Deploying creates the DNS record and certificate for this subdomain automatically.
+  "routes": [{ "pattern": "family.wordswithwinston.com", "custom_domain": true }],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/media/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "wiebe-family",
+      "database_id": "0278463b-dde5-43cd-b359-b0953ab07ad6"
+    }
+  ],
+  // Original scans and videos, plus small previews made in the browser at upload time.
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "wiebe-family-media" }],
+  // Once a day: clear out uploads that were abandoned partway (closed tab, lost connection).
+  "triggers": { "crons": ["17 9 * * *"] },
+  "observability": { "enabled": true }
+}

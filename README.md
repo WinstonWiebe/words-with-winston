@@ -46,6 +46,11 @@ click **Sync**.
   `calc.js` holds the money math, and `charts.js` the SVG charts.
 - The D1 database is `wiebe-budget`, bound as `DB` in `wrangler.jsonc`.
 
+## Family archive
+
+`family/` is a separate site, the family photo and video archive at family.wordswithwinston.com,
+with its own logins and storage. See [family/README.md](family/README.md).
+
 ## Run locally
 
 ```bash

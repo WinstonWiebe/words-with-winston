@@ -1,4 +1,4 @@
-// Wiebe family archive. Static pages in /public are served by Cloudflare;
+// Wiebe family archive. The pages in /public are bundled in (src/static.js);
 // /api/* (data) and /media/* (the photos and videos themselves) come here first,
 // and every one of those needs a signed-in family member.
 //
@@ -9,6 +9,7 @@ import {
   hashPassword, safeEqual, passwordProblem, createSession, sessionCookie, currentUser,
   readCookie, sha256, randomToken, isLocked, recordFailure, clearFailures,
 } from './auth.js';
+import { serveStatic } from './static.js';
 
 const ROLES = ['viewer', 'uploader', 'admin'];
 const INVITE_DAYS = 14;
@@ -125,7 +126,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const isApi = url.pathname.startsWith('/api/');
-    if (!isApi && !url.pathname.startsWith('/media/')) return env.ASSETS.fetch(request);
+    if (!isApi && !url.pathname.startsWith('/media/')) return serveStatic(request);
     try {
       if (!env.DB) throw new HttpError(500, 'The database is not connected. Add a D1 binding named DB.');
       if (!env.MEDIA) throw new HttpError(500, 'Photo storage is not connected. Add an R2 binding named MEDIA.');

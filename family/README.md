@@ -70,7 +70,8 @@ Account page.
 
 - `src/worker.js`: API routes, uploads and serving the files. `src/auth.js`: logins and sessions.
   Tables are created automatically on the first request.
-- `public/app.js`: the site. `public/upload.js`: previews and chunked uploads.
+- `public/app.js`: the site. `public/upload.js`: previews and chunked uploads. The files in `public/`
+  are bundled into the Worker by `src/static.js` (so deploying needs only an API token), which also sets the security headers.
 - Files in the bucket: `originals/<id>/<file name>` and `previews/<id>/thumb.jpg`, `display.jpg`.
 
 ## Run locally

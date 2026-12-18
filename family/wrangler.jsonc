@@ -7,12 +7,11 @@
   "compatibility_date": "2026-12-01",
   // Deploying creates the DNS record and certificate for this subdomain automatically.
   "routes": [{ "pattern": "family.wordswithwinston.com", "custom_domain": true }],
-  "assets": {
-    "directory": "./public",
-    "binding": "ASSETS",
-    "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/media/*"]
-  },
+  // The pages in /public are bundled into the Worker as text (see src/static.js).
+  "rules": [
+    { "type": "Text", "globs": ["**/public/*.html", "**/public/*.css", "**/public/*.svg", "**/public/*.js"], "fallthrough": false },
+    { "type": "Data", "globs": ["**/public/*.png"], "fallthrough": false }
+  ],
   "d1_databases": [
     {
       "binding": "DB",

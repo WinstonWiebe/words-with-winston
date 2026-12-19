@@ -88,3 +88,6 @@ CREATE INDEX IF NOT EXISTS races_kind ON races(kind, tier, class);
 CREATE INDEX IF NOT EXISTS events_season ON events(discipline, season);
 CREATE INDEX IF NOT EXISTS standings_rider ON standings(rider_id);
 CREATE INDEX IF NOT EXISTS riders_name ON riders(name COLLATE NOCASE);
+
+-- Error reports sent from the About page. Not rebuilt by data loads.
+CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, page TEXT, contact TEXT, message TEXT NOT NULL);

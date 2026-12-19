@@ -1,0 +1,47 @@
+/* The Moto Index design tokens. Import this first, and use these variables instead of raw values. */
+@font-face { font-family: "Archivo"; src: url("/fonts/archivo-normal.woff2") format("woff2"); font-weight: 100 900; font-stretch: 62% 125%; font-style: normal; font-display: swap; }
+@font-face { font-family: "Archivo"; src: url("/fonts/archivo-italic.woff2") format("woff2"); font-weight: 100 900; font-stretch: 62% 125%; font-style: italic; font-display: swap; }
+
+:root {
+  /* Brand colors */
+  --red: #D32A1E;        /* lead color, points leader */
+  --red-dark: #A81E14;   /* red links on white */
+  --black: #141613;      /* text, supercross, header, footer */
+  --loam: #80522F;       /* motocross */
+  --white: #F7F8F4;      /* page background, text on dark */
+
+  /* Supporting neutrals */
+  --muted: #565C53;          /* secondary text on white */
+  --muted-on-dark: #B9BEB4;  /* secondary text on black */
+  --line: #C9CDC4;           /* table and divider lines */
+
+  /* Meaning */
+  --supercross: var(--black);
+  --motocross: var(--loam);
+  --points: var(--red);
+
+  /* Type */
+  --font: "Archivo", Arial, sans-serif;
+  --size-small: 1rem;
+  --size-body: 1.125rem;
+  --size-intro: 1.3125rem;
+  --size-h3: 2.375rem;
+  --size-h2: 3rem;
+  --size-h1: clamp(3.25rem, 8vw, 6.5rem);
+  --size-stat: clamp(6rem, 18vw, 14rem);
+
+  /* Spacing: multiples of 4px */
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px;
+  --space-6: 24px; --space-8: 32px; --space-12: 48px; --space-16: 64px; --space-18: 72px;
+
+  /* Layout */
+  --page-width: 1184px;
+  --text-width: 42rem;
+  --lean: -12deg;   /* the logo's angle, used on chart bars */
+  --radius: 0;      /* corners are always square */
+}
+
+/* Headlines: condensed */
+.headline { font-family: var(--font); font-stretch: 62%; font-weight: 800; line-height: 0.95; margin: 0; }
+/* Big numbers: wide italic */
+.number { font-family: var(--font); font-stretch: 125%; font-weight: 900; font-style: italic; letter-spacing: -0.03em; line-height: 0.9; }

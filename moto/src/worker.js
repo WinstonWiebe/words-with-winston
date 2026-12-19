@@ -385,6 +385,41 @@ async function search(db, q) {
     ORDER BY wins DESC, r.name LIMIT 25`, `${term}%`, `% ${term}%`, term.replace(/^#/, ''));
 }
 
+// Event list for the Results page: filter by discipline, season and track.
+async function events(db, q) {
+  const where = [], args = [];
+  const d = q.get('discipline'); if (d) { where.push('e.discipline = ?'); args.push(text(d, 10)); }
+  const y = Number(q.get('season')); if (y) { where.push('e.season = ?'); args.push(y); }
+  // Spaces are ignored, so "Red Bud" finds RedBud.
+  const v = text(q.get('venue'), 80)?.replace(/\s+/g, '');
+  if (v) { where.push("(REPLACE(e.venue, ' ', '') LIKE ? OR REPLACE(e.name, ' ', '') LIKE ? OR REPLACE(e.city, ' ', '') LIKE ?)"); args.push(`%${v}%`, `%${v}%`, `%${v}%`); }
+  if (!where.length) bad('Pick a series, season or track');
+  return all(db, `
+    SELECT e.id, e.discipline, e.season, e.round, e.name, e.venue, e.city, e.state, e.date,
+      (SELECT GROUP_CONCAT(w, '|') FROM (SELECT ra.class || CASE WHEN ra.region <> '' THEN ' ' || ra.region ELSE '' END || '~' || r.name || '~' || r.slug AS w
+        FROM races ra JOIN results x ON x.race_id = ra.id AND x.pos = 1 JOIN riders r ON r.id = x.rider_id
+        WHERE ra.event_id = e.id AND ra.kind IN ('main','overall') ORDER BY ra.tier, ra.region)) AS winners
+    FROM events e WHERE ${where.join(' AND ')} ORDER BY e.date DESC LIMIT 300`, ...args);
+}
+
+// A to Z list: riders whose surname starts with one letter, with their career totals.
+async function ridersByLetter(db, q) {
+  const letter = (q.get('letter') || 'A').toUpperCase().slice(0, 1);
+  if (!/[A-Z]/.test(letter)) bad('Pick a letter from A to Z');
+  const rows = await all(db, `
+    SELECT r.slug, r.name, r.country,
+      SUM(ra.kind IN ('main','overall')) AS starts,
+      SUM(ra.kind IN ('main','overall') AND x.pos = 1) AS wins,
+      SUM(ra.kind IN ('main','overall') AND x.pos <= 3) AS podiums,
+      MIN(e.season) AS first, MAX(e.season) AS last
+    FROM riders r JOIN results x ON x.rider_id = r.id JOIN races ra ON ra.id = x.race_id JOIN events e ON e.id = ra.event_id
+    WHERE r.name LIKE ? OR r.name LIKE ?
+    GROUP BY r.id`, `% ${letter}%`, `${letter}%`);
+  const surname = (nm) => nm.trim().split(/\s+/).filter((w) => !/^(jr\.?|sr\.?|ii|iii|iv)$/i.test(w)).at(-1) || nm;
+  return rows.filter((r) => surname(r.name).toUpperCase().startsWith(letter))
+    .sort((a, b) => surname(a.name).localeCompare(surname(b.name)) || a.name.localeCompare(b.name));
+}
+
 // Every stat on a rider page, for one slice of their career.
 const RIDER_STATS = ['starts', 'wins', 'podiums', 'top5', 'top10', 'seconds', 'thirds', 'win_pct', 'podium_pct', 'avg_finish', 'best_finish',
   'dnfs', 'points', 'laps_led', 'races_led', 'laps_led_pct', 'wire_to_wire', 'lead_lost', 'holeshots', 'holeshot_wins', 'lap1_leads', 'avg_start',
@@ -599,6 +634,8 @@ async function route(request, env) {
   if (p === '/api/records') return records(db, q);
   if (p === '/api/season') return season(db, q);
   if (p === '/api/compare') return compare(db, q);
+  if (p === '/api/riders') return ridersByLetter(db, q);
+  if (p === '/api/events') return events(db, q);
   if (p === '/api/rider-stats') return riderSplit(db, q);
   if (p === '/api/streaks') {
     const s = STREAKS[q.get('kind') || 'win_streak'] || bad('Unknown streak');
@@ -613,19 +650,114 @@ async function route(request, env) {
 const SECURITY = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'Content-Security-Policy': "default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'",
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; font-src 'self'; style-src 'self'; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
 };
-// Pages: a known file, or index.html for any other path (the front end routes it).
-function page(url) {
-  const f = STATIC[url.pathname] || STATIC['/index.html'];
-  const isIndex = f === STATIC['/index.html'];
-  return new Response(f.body, { headers: { 'Content-Type': f.type, 'Cache-Control': isIndex ? 'no-cache' : 'public, max-age=300', ...SECURITY } });
+
+// ---------- pages ----------
+const SITE = 'The Moto Index';
+const DEFAULT_DESC = 'Look up motocross and supercross results and rider stats, from 1972 to now: wins, podiums, laps led, holeshots, streaks and records.';
+// Address segment for each discipline, used by /supercross/2026 and friends.
+const DISC_PATH = { SX: 'supercross', MX: 'motocross', SMX: 'supermotocross', WMX: 'womens-motocross' };
+const PATH_DISC = Object.fromEntries(Object.entries(DISC_PATH).map(([k, v]) => [v, k]));
+const DISC_NAME = { SX: 'Supercross', MX: 'Pro Motocross', SMX: 'SuperMotocross', WMX: "Women's motocross" };
+const slugify = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[^\w\s-]/g, '').trim().replace(/[\s_]+/g, '-').replace(/-+/g, '-');
+const eventPath = (e) => `/results/${e.id}-${e.season}-${String(e.discipline).toLowerCase()}-${slugify(e.name || e.venue)}`;
+
+const decoded = new Map();
+function file(f) {
+  if (!f.b64) return f.body;
+  if (!decoded.has(f)) decoded.set(f, Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0)));
+  return decoded.get(f);
+}
+const escHtml = (v) => String(v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// Work out the title and description for a page address, or null when it doesn't exist.
+async function pageMeta(db, path) {
+  let m;
+  const T = (t) => `${t} | ${SITE}`;
+  if (path === '/') return { title: `${SITE} | Motocross and supercross, by the numbers`, desc: DEFAULT_DESC };
+  if (path === '/riders') return { title: T('Riders'), desc: 'Search every motocross and supercross rider from 1972 to now, or browse them A to Z.' };
+  if (path === '/results') return { title: T('Results'), desc: 'Every supercross, motocross and SuperMotocross season and round, with winners and final standings.' };
+  if (path === '/finder') return { title: T('Stat finder'), desc: 'Rank riders, brands, tracks and seasons by any stat: wins, podiums, laps led, holeshots, gate picks and more.' };
+  if (path === '/records') return { title: T('Records'), desc: 'Streaks, droughts, the youngest and oldest winners, the closest finishes and the strangest records in motocross and supercross.' };
+  if (path === '/compare') return { title: T('Head to head'), desc: 'Put two riders side by side: career numbers and every race they both finished.' };
+  if (path === '/about') return { title: T('About'), desc: 'Where the numbers on The Moto Index come from, how they are counted and how to report an error.' };
+  if ((m = path.match(/^\/([a-z-]+)$/)) && PATH_DISC[m[1]]) {
+    const d = DISC_NAME[PATH_DISC[m[1]]];
+    return { title: T(`${d} results and standings`), desc: `Every ${d} season: round by round winners, final standings and what happened each year.` };
+  }
+  if ((m = path.match(/^\/([a-z-]+)\/(\d{4})$/)) && PATH_DISC[m[1]]) {
+    const d = DISC_NAME[PATH_DISC[m[1]]];
+    return { title: T(`${m[2]} ${d} results and standings`), desc: `Every round of the ${m[2]} ${d} season, the winners in each class, final standings and the story of the year.` };
+  }
+  if ((m = path.match(/^\/riders\/([\w-]+)$/))) {
+    const r = await db.prepare('SELECT name FROM riders WHERE slug = ?').bind(m[1]).first().catch(() => null);
+    if (!r) return null;
+    return { title: T(`${r.name} results and stats`), desc: `${r.name}'s motocross and supercross career: wins, podiums, championships, results by season and every race.` };
+  }
+  if ((m = path.match(/^\/results\/(\d+)(?:-[\w-]*)?$/))) {
+    const e = await db.prepare('SELECT name, venue, season, discipline, date FROM events WHERE id = ?').bind(Number(m[1])).first().catch(() => null);
+    if (!e) return null;
+    const d = DISC_NAME[e.discipline] || e.discipline;
+    return { title: T(`${e.season} ${e.name || e.venue} ${d} results`), desc: `Full results from ${e.name || e.venue}, ${e.season} ${d}: every class, heat and main, with lap-one positions, laps led and best laps where recorded.` };
+  }
+  return null;
+}
+
+// Old addresses from before the rebrand.
+async function legacy(db, path) {
+  let m;
+  if ((m = path.match(/^\/rider\/([\w-]+)$/))) return `/riders/${m[1]}`;
+  if ((m = path.match(/^\/season\/(\w+)\/(\d{4})$/)) && DISC_PATH[m[1]]) return `/${DISC_PATH[m[1]]}/${m[2]}`;
+  if (path === '/seasons') return '/results';
+  if (path === '/leaders') return '/finder';
+  if ((m = path.match(/^\/event\/(\d+)$/))) {
+    const e = await db.prepare('SELECT id, name, venue, season, discipline FROM events WHERE id = ?').bind(Number(m[1])).first().catch(() => null);
+    return e ? eventPath(e) : null;
+  }
+  return null;
+}
+
+async function page(url, env) {
+  const f = STATIC[url.pathname];
+  if (f && url.pathname !== '/index.html') {
+    return new Response(file(f), { headers: { 'Content-Type': f.type, 'Cache-Control': f.b64 ? 'public, max-age=86400' : 'public, max-age=300', ...SECURITY } });
+  }
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const to = await legacy(env.DB, path);
+  if (to) return Response.redirect(new URL(to + url.search, url).toString(), 301);
+  let meta = await pageMeta(env.DB, path);
+  const status = meta ? 200 : 404;
+  if (!meta) meta = { title: `Page not found | ${SITE}`, desc: DEFAULT_DESC };
+  const canonical = new URL(path, url).toString();
+  const html = STATIC['/index.html'].body
+    .replaceAll('%TITLE%', escHtml(meta.title))
+    .replaceAll('%DESC%', escHtml(meta.desc))
+    .replaceAll('%URL%', escHtml(canonical))
+    .replaceAll('%ORIGIN%', escHtml(url.origin));
+  return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', ...SECURITY } });
+}
+
+// Error reports from the About page, stored for a person to read.
+async function report(request, env) {
+  const body = await request.json().catch(() => ({}));
+  const message = String(body.message || '').trim().slice(0, 4000);
+  const where = String(body.page || '').trim().slice(0, 500);
+  const contact = String(body.contact || '').trim().slice(0, 200);
+  if (message.length < 5) return json({ error: 'Tell us what looks wrong.' }, 400, 0);
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, page TEXT, contact TEXT, message TEXT NOT NULL)').run();
+  await env.DB.prepare("INSERT INTO reports (created_at, page, contact, message) VALUES (datetime('now'), ?, ?, ?)").bind(where, contact, message).run();
+  return json({ ok: true }, 200, 0);
 }
 
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith('/api/')) return page(url);
+    if (!url.pathname.startsWith('/api/')) return page(url, env);
+    if (url.pathname === '/api/report') {
+      if (request.method !== 'POST') return json({ error: 'Use POST' }, 405, 0);
+      return report(request, env);
+    }
     // Results only change when the scraper runs, so cache answers at the edge.
     // The scraper bumps meta.updated_at, and the page adds it as ?v= so new data skips old cache.
     const cache = caches.default;

@@ -6,7 +6,7 @@
   "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
   // public/ is bundled into the Worker (scripts/bundle.js) instead of uploaded as static assets.
-  "build": { "command": "node scripts/bundle.js" },
+  "build": { "command": "node scripts/bundle.js", "watch_dir": "public" },
   "d1_databases": [
     { "binding": "DB", "database_name": "moto-stats", "database_id": "0263f471-8dc1-4da5-b84b-cb1aec276a64" }
   ],

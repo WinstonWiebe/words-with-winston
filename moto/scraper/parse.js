@@ -3,7 +3,7 @@
 import { readFile, readdir, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addAma } from './ama-parse.js';
+import { addAma, addAmaOld } from './ama-parse.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CACHE = join(HERE, 'cache');
@@ -188,6 +188,10 @@ async function main() {
   const ama = await addAma({ riders, events, races, results, classify }, join(CACHE, 'ama'));
   console.log(`AMA archive: ${ama.events} events merged, ${ama.matched} Vault results enriched, ${ama.added} results added`);
   if (ama.unmatchedEvents.length) console.log(`  no Vault event on these dates: ${ama.unmatchedEvents.join(', ')}`);
+  // ... and the older supercross timing archive (2003-2012): laps led, lap-one order, gate picks, best laps, heats, LCQs.
+  const old = await addAmaOld({ riders, events, races, results, classify }, join(CACHE, 'amaold'));
+  console.log(`AMA 2003-2012 supercross archive: ${old.events} rounds merged, ${old.matched} Vault results enriched, ${old.added} results added`);
+  if (old.unmatchedEvents.length) console.log(`  no Vault event for: ${old.unmatchedEvents.join(', ')}`);
 
   // Riders: hometown → city/state/country.
   // Rebuild every table from src/schema.sql, so schema changes go live with the data.

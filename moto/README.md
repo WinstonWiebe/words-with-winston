@@ -1,4 +1,4 @@
-# Moto Stats · moto.wordswithwinston.com
+# The Moto Index · moto.wordswithwinston.com
 
 Every AMA Supercross, Pro Motocross, SuperMotocross and WMX rider, race and season, with a
 stat finder that can rank almost anything. A Cloudflare Worker (`src/worker.js`) serves a
@@ -11,6 +11,15 @@ read-only API from a D1 database (`moto-stats`); the pages are in `public/`.
 - **AMA Pro Racing timing archive** (live.amaproracing.com), 2013 on: race numbers, teams, laps,
   gaps, best laps, gate picks, lap charts (lap-1 positions, laps led), box scores (holeshots),
   weather, plus heats, semis, LCQs and combined qualifying.
+- **AMA Supercross timing archive, 2003–2012** (live.amaproracing.com/live/archives/sx/): race
+  numbers, gaps, gate picks, lap charts (lap-1 positions, laps led), best laps from the lap-time
+  sheets, heats, semis, LCQs and combined qualifying. No holeshots before 2013. Pro Motocross has
+  no timing archive before 2013.
+
+Error reports from the About page go into the `reports` table:
+`npx wrangler d1 execute moto-stats --remote --command "SELECT * FROM reports ORDER BY id DESC"`.
+
+The look follows The Moto Index brand guide: `public/tokens.css`, `public/fonts/`, `public/logo/`, `public/icons/`.
 
 ## Refreshing the data
 
@@ -20,6 +29,7 @@ npm install
 export NODE_USE_ENV_PROXY=1            # only needed behind a proxy
 node scraper/crawl.js                  # Vault pages → scraper/cache/ (add years, e.g. 2026, to refresh them)
 node scraper/ama-crawl.js              # AMA timing PDFs → scraper/cache/ama/ (needs pdftotext)
+node scraper/ama-old-crawl.js          # 2003–2012 supercross timing PDFs → scraper/cache/amaold/
 node scraper/parse.js                  # → scraper/out/data.sql
 npx wrangler d1 execute moto-stats --remote --file src/schema.sql
 npx wrangler d1 execute moto-stats --remote --file scraper/out/data.sql

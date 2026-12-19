@@ -128,8 +128,13 @@ async function main() {
           ev = { id: events.length + 1, src_id: `${date}/${discipline}/${links[0][3]}`, discipline, series: SERIES[discipline], season, round: ++round, name, date };
           events.push(ev); eventKey.set(key, ev);
         }
+        // At an East/West Showdown the Vault also lists each region's riders in their own order;
+        // that's the same race again, so keep only the combined Showdown result.
+        const hasShowdown = links.some(([, , c]) => classify(c, season, discipline).region === 'Showdown');
         for (const [, , code, venueSlug] of links) {
           if (SKIP_CLASSES.has(code)) continue;
+          const kk = classify(code, season, discipline);
+          if (hasShowdown && kk.tier === 'lites' && kk.region !== 'Showdown') continue;
           const page = await read(`${date}/${code}/${venueSlug}`); if (!page) continue;
           if (!ev.venue) {
             const vm = page.match(/<a href="\/venue\/[^"]+">([\s\S]*?)<\/a><br>\s*([^<]*)/);
@@ -185,7 +190,9 @@ async function main() {
   if (ama.unmatchedEvents.length) console.log(`  no Vault event on these dates: ${ama.unmatchedEvents.join(', ')}`);
 
   // Riders: hometown → city/state/country.
-  const lines = ['DELETE FROM laps;', 'DELETE FROM results;', 'DELETE FROM standings;', 'DELETE FROM races;', 'DELETE FROM events;', 'DELETE FROM riders;'];
+  // Rebuild every table from src/schema.sql, so schema changes go live with the data.
+  const schema = await readFile(join(HERE, '..', 'src', 'schema.sql'), 'utf8');
+  const lines = ['PRAGMA defer_foreign_keys = true;', ...['laps', 'results', 'standings', 'races', 'events', 'riders'].map((t) => `DROP TABLE IF EXISTS ${t};`), schema];
   const batch = (table, cols, rows) => {
     for (let i = 0; i < rows.length; i += 200) {
       lines.push(`INSERT OR IGNORE INTO ${table} (${cols.join(',')}) VALUES\n${rows.slice(i, i + 200).map((r) => `(${r.map(q).join(',')})`).join(',\n')};`);

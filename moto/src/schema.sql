@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS races (
   kind TEXT NOT NULL,            -- 'main' | 'overall' | 'moto' | 'heat' | 'semi' | 'lcq' | 'qualifying'
   label TEXT,                    -- 'Main Event', 'Moto 1', 'Heat 2', 'Triple Crown Race 3'
   laps INTEGER,
-  UNIQUE (event_id, class, kind, label)
+  UNIQUE (event_id, class, region, kind, label)
 );
 CREATE TABLE IF NOT EXISTS results (
   race_id INTEGER NOT NULL REFERENCES races(id),

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#121212">
+<title>Moto Stats · Words with Winston</title>
+<meta name="description" content="Every motocross and supercross rider, race and season: wins, podiums, titles and head-to-head records.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/" data-link><span class="mark">#</span>MOTO<span class="brand-sub">STATS</span></a>
+  <nav>
+    <a href="/" data-link>Riders</a>
+    <a href="/finder" data-link>Stat Finder</a>
+    <a href="/records" data-link>Records</a>
+    <a href="/seasons" data-link>Seasons</a>
+    <a href="/compare" data-link>Head to head</a>
+  </nav>
+</header>
+<main id="app" aria-live="polite"></main>
+<footer class="foot">
+  <span id="foot-meta"></span>
+  <span>Results compiled from <a href="https://racersvault.com" rel="noopener">Racer's Vault</a>.</span>
+</footer>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

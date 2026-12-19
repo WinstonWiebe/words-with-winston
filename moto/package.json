@@ -1,0 +1,11 @@
+{
+  "name": "moto-stats",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "scrape": "node scraper/scrape.js"
+  },
+  "devDependencies": { "wrangler": "^4" }
+}

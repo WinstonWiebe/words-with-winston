@@ -1,0 +1,495 @@
+// moto.wordswithwinston.com: a public, read-only stats API over the D1 database
+// that scraper/ fills. Static pages in /public; every /api/* request comes here.
+//
+// The heart of it is /api/stats: pick a metric, a grouping and any filters, and it
+// builds one SQL query from the whitelisted pieces below. Nothing from the URL is ever
+// put into SQL except through bound parameters.
+
+const json = (data, status = 200, maxAge = 600) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${maxAge}` },
+  });
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+const bad = (msg) => { throw new HttpError(400, msg); };
+const notFound = (what) => { throw new HttpError(404, `${what} not found`); };
+const int = (v) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : null; };
+const text = (v, max = 80) => (v ? String(v).trim().slice(0, max) : null);
+const all = async (db, sql, ...args) => (await db.prepare(sql).bind(...args).all()).results;
+const one = (db, sql, ...args) => db.prepare(sql).bind(...args).first();
+
+const FROM = `FROM results x JOIN races ra ON ra.id = x.race_id JOIN events e ON e.id = ra.event_id JOIN riders r ON r.id = x.rider_id`;
+const AGE = `((julianday(e.date) - julianday(r.birthdate)) / 365.25)`;
+const WIN = `(x.pos = 1)`;
+
+// ---------- sessions ----------
+// 'scored' is the race that decides the night: a supercross main event or a motocross overall.
+const SESSIONS = {
+  scored: { label: 'Main events & overalls', sql: `ra.kind IN ('main','overall')` },
+  main: { label: 'Main events', sql: `ra.kind = 'main'` },
+  overall: { label: 'Overalls', sql: `ra.kind = 'overall'` },
+  moto: { label: 'Individual motos', sql: `ra.kind = 'moto'` },
+  racing: { label: 'Every main & moto', sql: `ra.kind IN ('main','moto')` },
+  heat: { label: 'Heat races', sql: `ra.kind = 'heat'` },
+  semi: { label: 'Semis', sql: `ra.kind = 'semi'` },
+  lcq: { label: 'LCQs', sql: `ra.kind = 'lcq'` },
+  qualifying: { label: 'Qualifying', sql: `ra.kind = 'qualifying'` },
+};
+
+// ---------- metrics ----------
+// needs: the column that must have data for the metric to mean anything (used for coverage).
+// fmt: int | pct | dec | age | date | time.  asc: lower is better.  minStarts: default floor for rates.
+const M = (label, expr, o = {}) => ({ label, expr, fmt: 'int', ...o });
+const METRICS = {
+  // results
+  wins: M('Wins', `SUM(${WIN})`, { group: 'Results' }),
+  podiums: M('Podiums', 'SUM(x.pos <= 3)', { group: 'Results' }),
+  seconds: M('2nd places', 'SUM(x.pos = 2)', { group: 'Results' }),
+  thirds: M('3rd places', 'SUM(x.pos = 3)', { group: 'Results' }),
+  top5: M('Top 5s', 'SUM(x.pos <= 5)', { group: 'Results' }),
+  top10: M('Top 10s', 'SUM(x.pos <= 10)', { group: 'Results' }),
+  starts: M('Starts', 'COUNT(*)', { group: 'Results' }),
+  win_pct: M('Win %', `ROUND(100.0 * SUM(${WIN}) / COUNT(*), 1)`, { group: 'Results', fmt: 'pct', minStarts: 20 }),
+  podium_pct: M('Podium %', 'ROUND(100.0 * SUM(x.pos <= 3) / COUNT(*), 1)', { group: 'Results', fmt: 'pct', minStarts: 20 }),
+  top10_pct: M('Top 10 %', 'ROUND(100.0 * SUM(x.pos <= 10) / COUNT(*), 1)', { group: 'Results', fmt: 'pct', minStarts: 20 }),
+  avg_finish: M('Average finish', 'ROUND(AVG(x.pos), 2)', { group: 'Results', fmt: 'dec', asc: true, minStarts: 20 }),
+  best_finish: M('Best finish', 'MIN(x.pos)', { group: 'Results', asc: true }),
+  dnfs: M('DNFs', `SUM(x.status = 'DNF')`, { group: 'Results', needs: 'status' }),
+  dnf_pct: M('DNF %', `ROUND(100.0 * SUM(x.status = 'DNF') / COUNT(*), 1)`, { group: 'Results', fmt: 'pct', minStarts: 20, needs: 'status' }),
+  points: M('Points scored', 'SUM(x.points)', { group: 'Results', needs: 'points' }),
+  avg_points: M('Points per race', 'ROUND(AVG(x.points), 2)', { group: 'Results', fmt: 'dec', minStarts: 10, needs: 'points' }),
+  // leading
+  laps_led: M('Laps led', 'SUM(x.laps_led)', { group: 'Leading', needs: 'laps_led' }),
+  races_led: M('Races led (any lap)', 'SUM(x.laps_led > 0)', { group: 'Leading', needs: 'laps_led' }),
+  laps_led_pct: M('% of laps led', 'ROUND(100.0 * SUM(x.laps_led) / NULLIF(SUM(ra.laps), 0), 1)', { group: 'Leading', fmt: 'pct', minStarts: 10, needs: 'laps_led' }),
+  lead_lost: M('Led but didn\'t win', 'SUM(x.laps_led > 0 AND x.pos > 1)', { group: 'Leading', needs: 'laps_led' }),
+  wire_to_wire: M('Wire-to-wire wins', 'SUM(x.pos = 1 AND x.laps_led = ra.laps)', { group: 'Leading', needs: 'laps_led' }),
+  // starts
+  holeshots: M('Holeshots', 'SUM(x.holeshot)', { group: 'Starts', needs: 'holeshot' }),
+  holeshot_wins: M('Wins from the holeshot', 'SUM(x.holeshot = 1 AND x.pos = 1)', { group: 'Starts', needs: 'holeshot' }),
+  holeshot_conv: M('Holeshot → win %', 'ROUND(100.0 * SUM(x.holeshot = 1 AND x.pos = 1) / NULLIF(SUM(x.holeshot), 0), 1)', { group: 'Starts', fmt: 'pct', needs: 'holeshot' }),
+  lap1_leads: M('Led lap 1', 'SUM(x.start_pos = 1)', { group: 'Starts', needs: 'start_pos' }),
+  avg_start: M('Average lap-1 position', 'ROUND(AVG(x.start_pos), 2)', { group: 'Starts', fmt: 'dec', asc: true, minStarts: 20, needs: 'start_pos' }),
+  top5_starts: M('Top-5 starts', 'SUM(x.start_pos <= 5)', { group: 'Starts', needs: 'start_pos' }),
+  gained: M('Positions gained after lap 1', 'SUM(x.start_pos - x.pos)', { group: 'Starts', needs: 'start_pos' }),
+  avg_gained: M('Avg positions gained', 'ROUND(AVG(x.start_pos - x.pos), 2)', { group: 'Starts', fmt: 'dec', minStarts: 20, needs: 'start_pos' }),
+  comeback_wins: M('Wins from 5th or worse on lap 1', 'SUM(x.pos = 1 AND x.start_pos >= 5)', { group: 'Starts', needs: 'start_pos' }),
+  worst_start_win: M('Worst lap-1 spot to win from', 'MAX(CASE WHEN x.pos = 1 THEN x.start_pos END)', { group: 'Starts', needs: 'start_pos' }),
+  // speed
+  fastest_laps: M('Fastest laps', 'SUM(x.best_lap_rank = 1)', { group: 'Speed', needs: 'best_lap_rank' }),
+  best_lap: M('Quickest lap time', 'MIN(x.best_lap_ms)', { group: 'Speed', fmt: 'time', asc: true, needs: 'best_lap_ms' }),
+  avg_lap_rank: M('Avg fastest-lap rank', 'ROUND(AVG(x.best_lap_rank), 2)', { group: 'Speed', fmt: 'dec', asc: true, minStarts: 20, needs: 'best_lap_rank' }),
+  // age (needs birthdates)
+  youngest_win: M('Youngest win', `MIN(CASE WHEN x.pos = 1 THEN ${AGE} END)`, { group: 'Age', fmt: 'age', asc: true, needs: 'birthdate' }),
+  oldest_win: M('Oldest win', `MAX(CASE WHEN x.pos = 1 THEN ${AGE} END)`, { group: 'Age', fmt: 'age', needs: 'birthdate' }),
+  youngest_podium: M('Youngest podium', `MIN(CASE WHEN x.pos <= 3 THEN ${AGE} END)`, { group: 'Age', fmt: 'age', asc: true, needs: 'birthdate' }),
+  oldest_podium: M('Oldest podium', `MAX(CASE WHEN x.pos <= 3 THEN ${AGE} END)`, { group: 'Age', fmt: 'age', needs: 'birthdate' }),
+  youngest_start: M('Youngest start', `MIN(${AGE})`, { group: 'Age', fmt: 'age', asc: true, needs: 'birthdate' }),
+  oldest_start: M('Oldest start', `MAX(${AGE})`, { group: 'Age', fmt: 'age', needs: 'birthdate' }),
+  // breadth & career
+  venues_won: M('Different tracks won at', 'COUNT(DISTINCT CASE WHEN x.pos = 1 THEN e.venue END)', { group: 'Career' }),
+  seasons_won: M('Seasons with a win', 'COUNT(DISTINCT CASE WHEN x.pos = 1 THEN e.season END)', { group: 'Career' }),
+  brands_won: M('Brands won on', 'COUNT(DISTINCT CASE WHEN x.pos = 1 THEN x.bike END)', { group: 'Career', needs: 'bike' }),
+  brands: M('Brands raced', 'COUNT(DISTINCT x.bike)', { group: 'Career', needs: 'bike' }),
+  seasons: M('Seasons raced', 'COUNT(DISTINCT e.season)', { group: 'Career' }),
+  win_span: M('Years between first & last win', `ROUND((julianday(MAX(CASE WHEN x.pos = 1 THEN e.date END)) - julianday(MIN(CASE WHEN x.pos = 1 THEN e.date END))) / 365.25, 1)`, { group: 'Career', fmt: 'dec' }),
+  first_win: M('First win', 'MIN(CASE WHEN x.pos = 1 THEN e.date END)', { group: 'Career', fmt: 'date', asc: true }),
+  last_win: M('Most recent win', 'MAX(CASE WHEN x.pos = 1 THEN e.date END)', { group: 'Career', fmt: 'date' }),
+  // counting groups (most useful when grouping by season, track, brand ...)
+  winners: M('Different winners', 'COUNT(DISTINCT CASE WHEN x.pos = 1 THEN x.rider_id END)', { group: 'Counts' }),
+  podium_riders: M('Different podium finishers', 'COUNT(DISTINCT CASE WHEN x.pos <= 3 THEN x.rider_id END)', { group: 'Counts' }),
+  riders: M('Different riders', 'COUNT(DISTINCT x.rider_id)', { group: 'Counts' }),
+  races: M('Races', 'COUNT(DISTINCT x.race_id)', { group: 'Counts' }),
+  first_time_winners: M('First-time winners', `SUM(x.pos = 1 AND NOT EXISTS (SELECT 1 FROM results x2 JOIN races r2 ON r2.id = x2.race_id JOIN events e2 ON e2.id = r2.event_id
+      WHERE x2.rider_id = x.rider_id AND x2.pos = 1 AND r2.kind = ra.kind AND r2.class = ra.class AND (e2.date < e.date OR (e2.date = e.date AND r2.id < ra.id))))`, { group: 'Counts' }),
+};
+
+// ---------- groupings ----------
+// key: GROUP BY; cols: what to show. Rider-ish groups link to the rider page.
+const GROUPS = {
+  rider: { label: 'Rider', key: 'x.rider_id', cols: `r.name AS label, r.slug, r.country AS sub` },
+  bike: { label: 'Brand', key: 'x.bike', cols: `x.bike AS label`, where: 'x.bike IS NOT NULL' },
+  country: { label: 'Rider country', key: 'r.country', cols: `r.country AS label`, where: 'r.country IS NOT NULL' },
+  state: { label: 'Rider home state', key: 'r.state', cols: `r.state AS label`, where: 'r.state IS NOT NULL' },
+  venue: { label: 'Track', key: 'e.venue', cols: `e.venue AS label, e.city || COALESCE(', ' || e.state, '') AS sub` },
+  season: { label: 'Season', key: 'e.season', cols: `e.season AS label` },
+  decade: { label: 'Decade', key: '(e.season / 10)', cols: `(e.season / 10 * 10) || 's' AS label` },
+  number: { label: 'Race number', key: 'x.number', cols: `'#' || x.number AS label`, where: 'x.number IS NOT NULL' },
+  team: { label: 'Team', key: 'x.team', cols: `x.team AS label`, where: 'x.team IS NOT NULL' },
+  event: { label: 'Race', key: 'ra.id', cols: `e.season || ' ' || COALESCE(e.name, e.venue) AS label, ra.class || COALESCE(' ' || ra.region, '') || ' · ' || COALESCE(ra.label, ra.kind) AS sub, e.id AS event_id` },
+  rider_season: { label: 'Rider in a season', key: 'x.rider_id, e.season', cols: `r.name AS label, r.slug, e.season AS sub` },
+  rider_venue: { label: 'Rider at a track', key: 'x.rider_id, e.venue', cols: `r.name AS label, r.slug, e.venue AS sub` },
+  rider_bike: { label: 'Rider on a brand', key: 'x.rider_id, x.bike', cols: `r.name AS label, r.slug, x.bike AS sub`, where: 'x.bike IS NOT NULL' },
+  rider_race: { label: 'Rider in one race', key: 'x.rider_id, ra.id', cols: `r.name AS label, r.slug, e.season || ' ' || COALESCE(e.name, e.venue) || ' · ' || ra.class || COALESCE(' ' || ra.label, '') AS sub, e.id AS event_id` },
+};
+
+// ---------- filters ----------
+// Every filter the Stat Finder offers. Each maps a query param to a bound condition.
+const FILTERS = {
+  discipline: (v) => ['e.discipline = ?', v],
+  series: (v) => ['e.series = ?', v],
+  tier: (v) => [`${TIER} = ?`, v],
+  class: (v) => ['ra.class = ?', v],
+  region: (v) => ['ra.region = ?', v],
+  from: (v) => ['e.season >= ?', int(v)],
+  to: (v) => ['e.season <= ?', int(v)],
+  venue: (v) => ['e.venue = ?', v],
+  state: (v) => ['e.state = ?', v],
+  event_country: (v) => ['e.country = ?', v],
+  conditions: (v) => ['e.conditions = ?', v],
+  bike: (v) => ['x.bike = ?', v],
+  team: (v) => ['x.team = ?', v],
+  number: (v) => ['x.number = ?', v],
+  country: (v) => ['r.country = ?', v],
+  rider: (v) => ['r.slug = ?', v],
+  round: (v) => ['e.round = ?', int(v)],
+  start_max: (v) => ['x.start_pos <= ?', int(v)],
+  start_min: (v) => ['x.start_pos >= ?', int(v)],
+  holeshot: (v) => ['x.holeshot = ?', v === '1' ? 1 : 0],
+  age_max: (v) => [`${AGE} < ?`, Number(v)],
+  age_min: (v) => [`${AGE} >= ?`, Number(v)],
+};
+// Premier class (today's 450s: 250cc two-strokes before 2006, 500cc outdoors early on)
+// vs. support class (today's 250s: the 125s before 2006).
+const TIER = `CASE WHEN ra.class IN ('125','250F','250 Lites','Lites') OR (ra.class = '250' AND e.season >= 2006) THEN 'lites'
+  WHEN ra.class = '250' AND e.discipline = 'MX' AND e.season < 1994 THEN 'middle' ELSE 'premier' END`;
+
+function where(q, extra = []) {
+  const conds = [SESSIONS[q.get('session')]?.sql || SESSIONS.scored.sql, ...extra];
+  const args = [];
+  for (const [name, fn] of Object.entries(FILTERS)) {
+    const v = text(q.get(name));
+    if (v === null) continue;
+    const [sql, arg] = fn(v);
+    if (arg === null || Number.isNaN(arg)) continue;
+    conds.push(sql); args.push(arg);
+  }
+  return { sql: conds.join(' AND '), args };
+}
+
+async function stats(db, q) {
+  const metric = METRICS[q.get('metric') || 'wins'] || bad('Unknown stat');
+  const group = GROUPS[q.get('group') || 'rider'] || bad('Unknown grouping');
+  const w = where(q, group.where ? [group.where] : []);
+  const min = int(q.get('min')) ?? metric.minStarts ?? 1;
+  const dir = q.get('order') === 'asc' || (q.get('order') !== 'desc' && metric.asc) ? 'ASC' : 'DESC';
+  const limit = Math.min(int(q.get('limit')) || 50, 500);
+  const sql = `
+    SELECT ${group.cols}, ${metric.expr} AS value, COUNT(*) AS starts, SUM(${WIN}) AS wins,
+           MIN(e.season) AS first, MAX(e.season) AS last
+    ${FROM} WHERE ${w.sql}
+    GROUP BY ${group.key}
+    HAVING value IS NOT NULL ${metric.fmt === 'int' && !metric.asc ? 'AND value > 0' : ''} AND COUNT(*) >= ?
+    ORDER BY value ${dir}, starts DESC LIMIT ?`;
+  const rows = await all(db, sql, ...w.args, min, limit);
+  return { metric: { key: q.get('metric') || 'wins', label: metric.label, fmt: metric.fmt }, group: group.label, min, rows };
+}
+
+// ---------- streaks ----------
+// Consecutive starts (by date, within one discipline and class) where a condition held.
+// Races a rider missed don't break a streak; a start that didn't meet the condition does.
+async function streaks(db, q, cond, limit = 15) {
+  const w = where(q);
+  return all(db, `
+    WITH s AS (
+      SELECT x.rider_id, e.discipline, ra.class, e.date, e.season, (${cond}) AS hit,
+             ROW_NUMBER() OVER (PARTITION BY x.rider_id, e.discipline, ra.class ORDER BY e.date, ra.id) AS rn
+      ${FROM} WHERE ${w.sql}),
+    g AS (SELECT *, rn - ROW_NUMBER() OVER (PARTITION BY rider_id, discipline, class, hit ORDER BY rn) AS grp FROM s)
+    SELECT r.name AS label, r.slug, g.discipline || ' ' || g.class AS sub, COUNT(*) AS value, MIN(g.date) AS start, MAX(g.date) AS finish
+    FROM g JOIN riders r ON r.id = g.rider_id WHERE g.hit
+    GROUP BY g.rider_id, g.discipline, g.class, g.grp ORDER BY value DESC, start LIMIT ?`, ...w.args, limit);
+}
+const STREAKS = {
+  win_streak: ['Longest win streak', `x.pos = 1`],
+  podium_streak: ['Longest podium streak', `x.pos <= 3`],
+  top5_streak: ['Longest top-5 streak', `x.pos <= 5`],
+  top10_streak: ['Longest top-10 streak', `x.pos <= 10`],
+  finish_streak: ['Most starts in a row without a DNF', `x.pos IS NOT NULL AND COALESCE(x.status, '') <> 'DNF'`],
+  winless_streak: ['Longest winless streak', `COALESCE(x.pos, 99) <> 1`],
+};
+
+// ---------- records: curated weird and wonderful stats ----------
+async function records(db, q) {
+  const w = where(q);
+  const run = (sql, ...extra) => all(db, sql, ...w.args, ...extra);
+  const list = [];
+  const add = async (key, title, note, fmt, promise) => {
+    try { const rows = await promise; if (rows.length) list.push({ key, title, note, fmt, rows }); } catch (err) { console.error(key, err); }
+  };
+  const riderAgg = (expr, having, dir = 'DESC', extraWhere = '') => run(`
+    SELECT r.name AS label, r.slug, r.country AS sub, ${expr} AS value, COUNT(*) AS starts, MIN(e.season) AS first, MAX(e.season) AS last
+    ${FROM} WHERE ${w.sql} ${extraWhere} GROUP BY x.rider_id HAVING ${having} ORDER BY value ${dir}, starts DESC LIMIT 15`);
+  const titleCounts = `(SELECT COUNT(*) FROM standings s WHERE s.rider_id = x.rider_id AND s.pos = 1)`;
+
+  await Promise.all([
+    ...Object.entries(STREAKS).map(([key, [title, cond]]) =>
+      add(key, title, 'Consecutive starts in one discipline and class', 'int', streaks(db, q, cond))),
+    add('no_title', 'Most wins without a championship', 'Across every series', 'int',
+      riderAgg(`SUM(${WIN})`, `value > 0 AND ${titleCounts} = 0`)),
+    add('podiums_no_win', 'Most podiums without ever winning', null, 'int',
+      riderAgg('SUM(x.pos <= 3)', `value > 0 AND SUM(${WIN}) = 0`)),
+    add('starts_no_win', 'Most starts without a win', null, 'int', riderAgg('COUNT(*)', `SUM(${WIN}) = 0`)),
+    add('starts_no_podium', 'Most starts without a podium', null, 'int', riderAgg('COUNT(*)', `SUM(x.pos <= 3) = 0`)),
+    add('one_win', 'One-hit wonders: a single win in the longest career', null, 'int', riderAgg('COUNT(*)', `SUM(${WIN}) = 1`)),
+    add('seconds_no_win', 'Most 2nd places without a win', null, 'int', riderAgg('SUM(x.pos = 2)', `value > 0 AND SUM(${WIN}) = 0`)),
+    add('youngest_win', 'Youngest winners', 'Age on race day', 'age',
+      run(`SELECT r.name AS label, r.slug, e.season || ' ' || COALESCE(e.name, e.venue) AS sub, ${AGE} AS value, e.id AS event_id
+           ${FROM} WHERE ${w.sql} AND x.pos = 1 AND r.birthdate IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM results x2 JOIN races r2 ON r2.id = x2.race_id JOIN events e2 ON e2.id = r2.event_id
+             WHERE x2.rider_id = x.rider_id AND x2.pos = 1 AND r2.kind = ra.kind AND e2.date < e.date)
+           ORDER BY value LIMIT 15`)),
+    add('oldest_win', 'Oldest winners', 'Age on race day of their last win', 'age',
+      run(`SELECT r.name AS label, r.slug, MAX(e.season) AS sub, MAX(${AGE}) AS value ${FROM}
+           WHERE ${w.sql} AND x.pos = 1 AND r.birthdate IS NOT NULL GROUP BY x.rider_id ORDER BY value DESC LIMIT 15`)),
+    add('season_wins', 'Most wins in a single season', null, 'int',
+      run(`SELECT r.name AS label, r.slug, e.season || ' ' || e.discipline || ' ' || ra.class AS sub, SUM(${WIN}) AS value, COUNT(*) AS starts
+           ${FROM} WHERE ${w.sql} GROUP BY x.rider_id, e.season, e.discipline, ra.class HAVING value > 0 ORDER BY value DESC, starts LIMIT 15`)),
+    add('perfect_season', 'Best single-season win rate', 'At least 8 starts', 'pct',
+      run(`SELECT r.name AS label, r.slug, e.season || ' ' || e.discipline || ' ' || ra.class AS sub, ROUND(100.0 * SUM(${WIN}) / COUNT(*), 1) AS value, COUNT(*) AS starts
+           ${FROM} WHERE ${w.sql} GROUP BY x.rider_id, e.season, e.discipline, ra.class HAVING COUNT(*) >= 8 AND value > 0 ORDER BY value DESC LIMIT 15`)),
+    add('venue_wins', 'Most wins at one track', null, 'int',
+      run(`SELECT r.name AS label, r.slug, e.venue AS sub, SUM(${WIN}) AS value, COUNT(*) AS starts
+           ${FROM} WHERE ${w.sql} GROUP BY x.rider_id, e.venue HAVING value > 1 ORDER BY value DESC LIMIT 15`)),
+    add('venues_won', 'Won at the most different tracks', null, 'int', riderAgg('COUNT(DISTINCT CASE WHEN x.pos = 1 THEN e.venue END)', 'value > 0')),
+    add('brands_won', 'Won on the most different brands', null, 'int', riderAgg('COUNT(DISTINCT CASE WHEN x.pos = 1 THEN x.bike END)', 'value > 1')),
+    add('win_span', 'Longest gap between first and last win', 'Years', 'dec',
+      riderAgg(`ROUND((julianday(MAX(CASE WHEN x.pos = 1 THEN e.date END)) - julianday(MIN(CASE WHEN x.pos = 1 THEN e.date END))) / 365.25, 1)`, 'value > 0')),
+    add('seasons', 'Longest careers', 'Seasons raced', 'int', riderAgg('COUNT(DISTINCT e.season)', 'value > 0')),
+    add('most_winners', 'Seasons with the most different winners', null, 'int',
+      run(`SELECT e.season || ' ' || e.discipline AS label, ra.class AS sub, COUNT(DISTINCT CASE WHEN x.pos = 1 THEN x.rider_id END) AS value
+           ${FROM} WHERE ${w.sql} GROUP BY e.season, e.discipline, ra.class ORDER BY value DESC LIMIT 15`)),
+    add('fewest_winners', 'Most dominant seasons: fewest different winners', 'Seasons with 8+ races', 'int',
+      run(`SELECT e.season || ' ' || e.discipline AS label, ra.class AS sub, COUNT(DISTINCT CASE WHEN x.pos = 1 THEN x.rider_id END) AS value
+           ${FROM} WHERE ${w.sql} GROUP BY e.season, e.discipline, ra.class HAVING COUNT(DISTINCT ra.id) >= 8 ORDER BY value ASC LIMIT 15`)),
+    add('brand_wins', 'Wins by brand', null, 'int',
+      run(`SELECT x.bike AS label, MIN(e.season) || '–' || MAX(e.season) AS sub, SUM(${WIN}) AS value ${FROM}
+           WHERE ${w.sql} AND x.bike IS NOT NULL GROUP BY x.bike HAVING value > 0 ORDER BY value DESC LIMIT 15`)),
+    add('country_wins', 'Wins by rider nationality', null, 'int',
+      run(`SELECT r.country AS label, COUNT(DISTINCT CASE WHEN x.pos = 1 THEN x.rider_id END) || ' winners' AS sub, SUM(${WIN}) AS value ${FROM}
+           WHERE ${w.sql} AND r.country IS NOT NULL GROUP BY r.country HAVING value > 0 ORDER BY value DESC LIMIT 15`)),
+    add('number_wins', 'Winningest race numbers', null, 'int',
+      run(`SELECT '#' || x.number AS label, COUNT(DISTINCT CASE WHEN x.pos = 1 THEN x.rider_id END) || ' riders' AS sub, SUM(${WIN}) AS value ${FROM}
+           WHERE ${w.sql} AND x.number IS NOT NULL GROUP BY x.number HAVING value > 0 ORDER BY value DESC LIMIT 15`)),
+    add('laps_led_race', 'Most laps led in one season', null, 'int',
+      run(`SELECT r.name AS label, r.slug, e.season || ' ' || e.discipline || ' ' || ra.class AS sub, SUM(x.laps_led) AS value ${FROM}
+           WHERE ${w.sql} AND x.laps_led IS NOT NULL GROUP BY x.rider_id, e.season, e.discipline, ra.class HAVING value > 0 ORDER BY value DESC LIMIT 15`)),
+    add('comeback', 'Biggest comebacks to win', 'Lap-1 position of the winner', 'int',
+      run(`SELECT r.name AS label, r.slug, e.season || ' ' || COALESCE(e.name, e.venue) || ' · ' || ra.class AS sub, x.start_pos AS value, e.id AS event_id ${FROM}
+           WHERE ${w.sql} AND x.pos = 1 AND x.start_pos IS NOT NULL ORDER BY value DESC LIMIT 15`)),
+    add('holeshot_no_win', 'Most holeshots without ever winning', null, 'int',
+      riderAgg('SUM(x.holeshot)', `value > 0 AND SUM(${WIN}) = 0`)),
+    add('lead_no_win', 'Most laps led without a win', null, 'int', riderAgg('SUM(x.laps_led)', `value > 0 AND SUM(${WIN}) = 0`)),
+    add('worst_win', 'Winners with the worst career average', 'At least 30 starts, at least one win', 'dec',
+      riderAgg('ROUND(AVG(x.pos), 2)', `SUM(${WIN}) > 0 AND COUNT(*) >= 30`, 'DESC')),
+    add('both_classes', 'Won in both classes in the same season', null, 'int',
+      run(`SELECT r.name AS label, r.slug, e.season || ' ' || e.discipline AS sub, COUNT(DISTINCT ra.class) AS value ${FROM}
+           WHERE ${w.sql} AND x.pos = 1 GROUP BY x.rider_id, e.season, e.discipline HAVING value > 1 ORDER BY e.season DESC LIMIT 15`)),
+  ]);
+  const order = [...Object.keys(STREAKS), 'no_title', 'podiums_no_win', 'starts_no_win', 'starts_no_podium', 'one_win', 'seconds_no_win',
+    'youngest_win', 'oldest_win', 'season_wins', 'perfect_season', 'fewest_winners', 'most_winners', 'venue_wins', 'venues_won', 'brands_won',
+    'win_span', 'seasons', 'laps_led_race', 'lead_no_win', 'comeback', 'holeshot_no_win', 'worst_win', 'both_classes', 'brand_wins', 'country_wins', 'number_wins'];
+  list.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+  return list;
+}
+
+// ---------- meta, search, rider, season, event, compare ----------
+
+async function meta(db) {
+  const [counts, cover, disciplines, series, classes, seasons, venues, bikes, countries, updated] = await Promise.all([
+    one(db, `SELECT (SELECT COUNT(*) FROM riders) AS riders, (SELECT COUNT(*) FROM events) AS events,
+               (SELECT COUNT(*) FROM results) AS results, (SELECT MIN(season) FROM events) AS first_season,
+               (SELECT MAX(season) FROM events) AS last_season`),
+    one(db, `SELECT COUNT(x.laps_led) AS laps_led, COUNT(x.holeshot) AS holeshot, COUNT(x.start_pos) AS start_pos,
+               COUNT(x.best_lap_rank) AS best_lap_rank, COUNT(x.best_lap_ms) AS best_lap_ms, COUNT(x.points) AS points,
+               COUNT(x.status) AS status, COUNT(x.bike) AS bike, (SELECT COUNT(*) FROM riders WHERE birthdate IS NOT NULL) AS birthdate
+             FROM results x`),
+    all(db, `SELECT discipline AS value, COUNT(*) AS n, MIN(season) AS first, MAX(season) AS last FROM events GROUP BY discipline ORDER BY n DESC`),
+    all(db, `SELECT series AS value, discipline, COUNT(*) AS n, MIN(season) AS first, MAX(season) AS last FROM events GROUP BY series ORDER BY n DESC`),
+    all(db, `SELECT class AS value, COUNT(*) AS n FROM races GROUP BY class ORDER BY n DESC`),
+    all(db, `SELECT DISTINCT season AS value FROM events ORDER BY season DESC`),
+    all(db, `SELECT venue AS value, COUNT(*) AS n FROM events WHERE venue IS NOT NULL GROUP BY venue ORDER BY venue`),
+    all(db, `SELECT bike AS value, COUNT(*) AS n FROM results WHERE bike IS NOT NULL GROUP BY bike ORDER BY n DESC`),
+    all(db, `SELECT country AS value, COUNT(*) AS n FROM riders WHERE country IS NOT NULL GROUP BY country ORDER BY n DESC`),
+    one(db, `SELECT value FROM meta WHERE key = 'updated_at'`),
+  ]);
+  const metrics = Object.fromEntries(Object.entries(METRICS).map(([k, m]) =>
+    [k, { label: m.label, group: m.group, fmt: m.fmt, asc: !!m.asc, minStarts: m.minStarts || 1, available: !m.needs || cover[m.needs] > 0 }]));
+  return {
+    ...counts, coverage: cover, metrics,
+    groups: Object.fromEntries(Object.entries(GROUPS).map(([k, g]) => [k, g.label])),
+    sessions: Object.fromEntries(Object.entries(SESSIONS).map(([k, s]) => [k, s.label])),
+    streaks: Object.fromEntries(Object.entries(STREAKS).map(([k, s]) => [k, s[0]])),
+    disciplines, series, classes, seasons: seasons.map((s) => s.value), venues, bikes, countries,
+    updated_at: updated?.value || null,
+  };
+}
+
+async function search(db, q) {
+  const term = text(q.get('q'), 60);
+  if (!term || term.length < 2) return [];
+  return all(db, `
+    SELECT r.slug, r.name, r.country,
+      (SELECT COUNT(*) FROM results x JOIN races ra ON ra.id = x.race_id WHERE x.rider_id = r.id AND ra.kind IN ('main','overall') AND x.pos = 1) AS wins,
+      (SELECT MIN(e.season) || '–' || MAX(e.season) FROM results x JOIN races ra ON ra.id = x.race_id JOIN events e ON e.id = ra.event_id WHERE x.rider_id = r.id) AS years,
+      (SELECT x.number FROM results x JOIN races ra ON ra.id = x.race_id JOIN events e ON e.id = ra.event_id WHERE x.rider_id = r.id AND x.number IS NOT NULL ORDER BY e.date DESC LIMIT 1) AS number
+    FROM riders r
+    WHERE r.name LIKE ? OR r.name LIKE ? OR r.id IN (
+      SELECT x.rider_id FROM results x WHERE x.number = ? GROUP BY x.rider_id ORDER BY COUNT(*) DESC LIMIT 10)
+    ORDER BY wins DESC, r.name LIMIT 25`, `${term}%`, `% ${term}%`, term.replace(/^#/, ''));
+}
+
+// Every stat on a rider page, for one slice of their career.
+const RIDER_STATS = ['starts', 'wins', 'podiums', 'top5', 'top10', 'seconds', 'thirds', 'win_pct', 'podium_pct', 'avg_finish', 'best_finish',
+  'dnfs', 'points', 'laps_led', 'races_led', 'laps_led_pct', 'wire_to_wire', 'lead_lost', 'holeshots', 'holeshot_wins', 'lap1_leads', 'avg_start',
+  'top5_starts', 'avg_gained', 'comeback_wins', 'fastest_laps', 'venues_won', 'seasons_won', 'brands_won', 'seasons', 'first_win', 'last_win',
+  'youngest_win', 'oldest_win'];
+const riderCols = RIDER_STATS.map((k) => `${METRICS[k].expr} AS ${k}`).join(', ');
+
+async function rider(db, slug) {
+  const r = await one(db, `SELECT * FROM riders WHERE slug = ?`, slug);
+  if (!r) notFound('Rider');
+  const scored = SESSIONS.scored.sql;
+  const [career, splits, bySeason, sessions, titles, finishes, venues, bikes, numbers, results, wins] = await Promise.all([
+    one(db, `SELECT ${riderCols} ${FROM} WHERE x.rider_id = ? AND ${scored}`, r.id),
+    // supercross vs outdoors, premier vs support class
+    all(db, `SELECT e.discipline, ${TIER} AS tier, MIN(ra.class) AS class, ${riderCols} ${FROM}
+             WHERE x.rider_id = ? AND ${scored} GROUP BY e.discipline, tier ORDER BY e.discipline DESC, tier DESC`, r.id),
+    all(db, `SELECT e.season, e.discipline, e.series, ra.class, ra.region, ${riderCols},
+               GROUP_CONCAT(DISTINCT x.bike) AS bikes, GROUP_CONCAT(DISTINCT x.number) AS numbers,
+               (SELECT s.pos FROM standings s WHERE s.rider_id = x.rider_id AND s.season = e.season AND s.series = e.series AND s.class = ra.class AND s.region = COALESCE(ra.region, '')) AS champ_pos,
+               (SELECT s.points FROM standings s WHERE s.rider_id = x.rider_id AND s.season = e.season AND s.series = e.series AND s.class = ra.class AND s.region = COALESCE(ra.region, '')) AS champ_points
+             ${FROM} WHERE x.rider_id = ? AND ${scored}
+             GROUP BY e.season, e.series, ra.class, ra.region ORDER BY e.season DESC, e.discipline DESC, ra.class`, r.id),
+    all(db, `SELECT ra.kind, e.discipline, COUNT(*) AS starts, SUM(${WIN}) AS wins, SUM(x.pos <= 3) AS podiums ${FROM}
+             WHERE x.rider_id = ? GROUP BY ra.kind, e.discipline ORDER BY e.discipline DESC, ra.kind`, r.id),
+    all(db, `SELECT discipline, series, season, class, region, points FROM standings WHERE rider_id = ? AND pos = 1 ORDER BY season`, r.id),
+    all(db, `SELECT e.discipline, x.pos, COUNT(*) AS n ${FROM} WHERE x.rider_id = ? AND ${scored} AND x.pos IS NOT NULL
+             GROUP BY e.discipline, x.pos ORDER BY x.pos`, r.id),
+    all(db, `SELECT e.venue, e.discipline, COUNT(*) AS starts, SUM(${WIN}) AS wins, SUM(x.pos <= 3) AS podiums, ROUND(AVG(x.pos), 1) AS avg ${FROM}
+             WHERE x.rider_id = ? AND ${scored} GROUP BY e.venue, e.discipline ORDER BY wins DESC, podiums DESC, starts DESC`, r.id),
+    all(db, `SELECT x.bike, COUNT(*) AS starts, SUM(${WIN}) AS wins, SUM(x.pos <= 3) AS podiums, MIN(e.season) AS first, MAX(e.season) AS last ${FROM}
+             WHERE x.rider_id = ? AND ${scored} AND x.bike IS NOT NULL GROUP BY x.bike ORDER BY first`, r.id),
+    all(db, `SELECT x.number, COUNT(*) AS starts, SUM(${WIN}) AS wins, MIN(e.season) AS first, MAX(e.season) AS last ${FROM}
+             WHERE x.rider_id = ? AND x.number IS NOT NULL GROUP BY x.number ORDER BY first`, r.id),
+    all(db, `SELECT e.id AS event_id, e.date, e.season, e.round, e.discipline, e.series, e.name, e.venue, ra.class, ra.region, ra.kind, ra.label,
+               x.pos, x.status, x.bike, x.number, x.points, x.laps_led, x.holeshot, x.start_pos, x.best_lap_rank ${FROM}
+             WHERE x.rider_id = ? AND ra.kind IN ('main','overall','moto') ORDER BY e.date DESC, ra.id DESC`, r.id),
+    one(db, `SELECT GROUP_CONCAT(e.id) AS ids FROM (SELECT e.id ${FROM} WHERE x.rider_id = ? AND ${scored} AND x.pos = 1 ORDER BY e.date LIMIT 1) e`, r.id),
+  ]);
+  const streakQ = new URLSearchParams({ rider: slug });
+  const [winStreak, podiumStreak] = await Promise.all([streaks(db, streakQ, 'x.pos = 1', 1), streaks(db, streakQ, 'x.pos <= 3', 1)]);
+  return {
+    rider: r, career, splits, bySeason, sessions, titles, finishes, venues, bikes, numbers, results,
+    streaks: { win: winStreak[0] || null, podium: podiumStreak[0] || null }, first_win_event: wins?.ids || null,
+  };
+}
+
+async function season(db, q) {
+  const discipline = text(q.get('discipline'));
+  const year = int(q.get('season'));
+  if (!discipline || !year) bad('Pick a discipline and season');
+  const [events, standings, leaders] = await Promise.all([
+    all(db, `SELECT e.id, e.round, e.series, e.name, e.venue, e.city, e.state, e.date, e.conditions,
+               (SELECT GROUP_CONCAT(ra.class || COALESCE(' ' || ra.region, '') || '~' || r.name || '~' || r.slug, '|')
+                  FROM races ra JOIN results x ON x.race_id = ra.id AND x.pos = 1 JOIN riders r ON r.id = x.rider_id
+                  WHERE ra.event_id = e.id AND ra.kind IN ('main','overall')) AS winners
+             FROM events e WHERE e.discipline = ? AND e.season = ? ORDER BY e.date, e.round`, discipline, year),
+    all(db, `SELECT s.series, s.class, s.region, s.pos, s.points, r.name, r.slug, r.country
+             FROM standings s JOIN riders r ON r.id = s.rider_id
+             WHERE s.discipline = ? AND s.season = ? ORDER BY s.series, s.class, s.region, s.pos`, discipline, year),
+    all(db, `SELECT ra.class, r.name, r.slug, SUM(${WIN}) AS wins, SUM(x.pos <= 3) AS podiums, SUM(x.laps_led) AS laps_led, SUM(x.holeshot) AS holeshots, COUNT(*) AS starts
+             ${FROM} WHERE e.discipline = ? AND e.season = ? AND ${SESSIONS.scored.sql}
+             GROUP BY ra.class, x.rider_id HAVING SUM(x.pos <= 3) > 0 ORDER BY ra.class, wins DESC, podiums DESC`, discipline, year),
+  ]);
+  return { discipline, season: year, events, standings, leaders };
+}
+
+async function event(db, id) {
+  const e = await one(db, `SELECT * FROM events WHERE id = ?`, id);
+  if (!e) notFound('Event');
+  const rows = await all(db, `
+    SELECT ra.id AS race_id, ra.class, ra.region, ra.kind, ra.label, ra.laps AS race_laps,
+           x.pos, x.status, x.number, x.bike, x.team, x.points, x.laps, x.laps_led, x.holeshot, x.start_pos, x.best_lap_ms, x.best_lap_rank, x.gap,
+           r.name, r.slug, r.country
+    FROM races ra JOIN results x ON x.race_id = ra.id JOIN riders r ON r.id = x.rider_id
+    WHERE ra.event_id = ?
+    ORDER BY ra.class DESC, CASE ra.kind WHEN 'overall' THEN 0 WHEN 'main' THEN 1 WHEN 'moto' THEN 2 WHEN 'semi' THEN 3 WHEN 'lcq' THEN 4 WHEN 'heat' THEN 5 ELSE 6 END,
+      ra.label, x.pos IS NULL, x.pos`, id);
+  const races = [];
+  for (const { race_id, class: cls, region, kind, label, race_laps, ...res } of rows) {
+    let race = races.at(-1);
+    if (!race || race.id !== race_id) races.push((race = { id: race_id, class: cls, region, kind, label, laps: race_laps, results: [] }));
+    race.results.push(res);
+  }
+  const nav = await all(db, `
+    SELECT id, name, venue, date FROM events WHERE discipline = ? AND season = ? AND id <> ? ORDER BY ABS(julianday(date) - julianday(?)) LIMIT 2`,
+    e.discipline, e.season, id, e.date);
+  return { event: e, races, nearby: nav };
+}
+
+async function compare(db, q) {
+  const slugs = [text(q.get('a')), text(q.get('b'))];
+  if (!slugs[0] || !slugs[1]) bad('Pick two riders');
+  const riders = await Promise.all(slugs.map((s) => one(db, `SELECT * FROM riders WHERE slug = ?`, s)));
+  if (!riders[0] || !riders[1]) notFound('Rider');
+  const w = where(q, ['x.rider_id = ?']);
+  const summaries = await Promise.all(riders.map((r) => one(db, `
+    SELECT ${riderCols}, (SELECT COUNT(*) FROM standings s WHERE s.rider_id = ? AND s.pos = 1) AS titles
+    ${FROM} WHERE ${w.sql}`, r.id, r.id, ...w.args)));
+  const h = where(q, ['a.rider_id = ?', 'a.pos IS NOT NULL', 'b.pos IS NOT NULL']);
+  const h2h = await all(db, `
+    SELECT e.id AS event_id, e.date, e.season, e.discipline, e.name, e.venue, ra.class, ra.label, a.pos AS a_pos, b.pos AS b_pos
+    FROM results a JOIN results b ON b.race_id = a.race_id AND b.rider_id = ?
+    JOIN races ra ON ra.id = a.race_id JOIN events e ON e.id = ra.event_id
+    JOIN riders r ON r.id = a.rider_id JOIN results x ON x.race_id = a.race_id AND x.rider_id = a.rider_id
+    WHERE ${h.sql} ORDER BY e.date DESC`, riders[1].id, riders[0].id, ...h.args);
+  const aAhead = h2h.filter((r) => r.a_pos < r.b_pos).length;
+  return { riders, summaries, h2h: { races: h2h.length, a_ahead: aAhead, b_ahead: h2h.length - aAhead, list: h2h } };
+}
+
+async function route(request, env) {
+  const url = new URL(request.url);
+  const q = url.searchParams;
+  const p = url.pathname.replace(/\/+$/, '');
+  const db = env.DB;
+  if (request.method !== 'GET') throw new HttpError(405, 'Read only');
+  if (p === '/api/meta') return meta(db);
+  if (p === '/api/search') return search(db, q);
+  if (p === '/api/stats') return stats(db, q);
+  if (p === '/api/records') return records(db, q);
+  if (p === '/api/season') return season(db, q);
+  if (p === '/api/compare') return compare(db, q);
+  if (p === '/api/streaks') {
+    const s = STREAKS[q.get('kind') || 'win_streak'] || bad('Unknown streak');
+    return { title: s[0], rows: await streaks(db, q, s[1], 50) };
+  }
+  let m;
+  if ((m = p.match(/^\/api\/rider\/([\w-]+)$/))) return rider(db, m[1]);
+  if ((m = p.match(/^\/api\/event\/(\d+)$/))) return event(db, Number(m[1]));
+  throw new HttpError(404, 'No such endpoint');
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    // Results only change when the scraper runs, so cache answers at the edge.
+    // The scraper bumps meta.updated_at, and the page adds it as ?v= so new data skips old cache.
+    const cache = caches.default;
+    const hit = await cache.match(request);
+    if (hit) return hit;
+    try {
+      const res = json(await route(request, env));
+      ctx.waitUntil(cache.put(request, res.clone()));
+      return res;
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message }, err.status, 0);
+      console.error(err);
+      return json({ error: 'Something went wrong' }, 500, 0);
+    }
+  },
+};

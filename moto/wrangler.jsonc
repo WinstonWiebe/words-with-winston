@@ -1,16 +1,12 @@
 {
   // moto.wordswithwinston.com: motocross and supercross stats.
-  // A Worker (src/worker.js) for the read-only /api, static pages in /public,
+  // A Worker (src/worker.js) serving the read-only /api and the pages in /public,
   // and a D1 database filled by the scraper in /scraper.
   "name": "moto-stats",
   "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
-  "assets": {
-    "directory": "./public",
-    "binding": "ASSETS",
-    "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
-  },
+  // public/ is bundled into the Worker (scripts/bundle.js) instead of uploaded as static assets.
+  "build": { "command": "node scripts/bundle.js" },
   "d1_databases": [
     { "binding": "DB", "database_name": "moto-stats", "database_id": "0263f471-8dc1-4da5-b84b-cb1aec276a64" }
   ],

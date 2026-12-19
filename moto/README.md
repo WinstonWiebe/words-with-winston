@@ -23,7 +23,7 @@ node scraper/ama-crawl.js              # AMA timing PDFs → scraper/cache/ama/ 
 node scraper/parse.js                  # → scraper/out/data.sql
 npx wrangler d1 execute moto-stats --remote --file src/schema.sql
 npx wrangler d1 execute moto-stats --remote --file scraper/out/data.sql
-npx wrangler deploy
+npx wrangler deploy                     # bundles public/ into the Worker first (scripts/bundle.js)
 ```
 
 Both crawlers wait between requests and cache every page, so re-runs only fetch what's new.

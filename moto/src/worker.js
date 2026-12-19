@@ -1,3 +1,5 @@
+import STATIC from './static.js';
+
 // moto.wordswithwinston.com: a public, read-only stats API over the D1 database
 // that scraper/ fills. Static pages in /public; every /api/* request comes here.
 //
@@ -608,10 +610,22 @@ async function route(request, env) {
   throw new HttpError(404, 'No such endpoint');
 }
 
+const SECURITY = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Content-Security-Policy': "default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'",
+};
+// Pages: a known file, or index.html for any other path (the front end routes it).
+function page(url) {
+  const f = STATIC[url.pathname] || STATIC['/index.html'];
+  const isIndex = f === STATIC['/index.html'];
+  return new Response(f.body, { headers: { 'Content-Type': f.type, 'Cache-Control': isIndex ? 'no-cache' : 'public, max-age=300', ...SECURITY } });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    if (!url.pathname.startsWith('/api/')) return page(url);
     // Results only change when the scraper runs, so cache answers at the edge.
     // The scraper bumps meta.updated_at, and the page adds it as ?v= so new data skips old cache.
     const cache = caches.default;

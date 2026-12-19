@@ -3,3 +3,4 @@ node_modules/
 scraper/cache/
 scraper/out/
 scraper/*.log
+src/static.js

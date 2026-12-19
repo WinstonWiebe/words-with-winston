@@ -185,14 +185,17 @@ export async function addAma(ctx, dir) {
 
       // Which race is this? Mains and motos exist in the Vault already; the rest are new.
       let kind, label;
-      if (s.TYPE === 'H') { kind = 'heat'; label = `Heat ${s.RNUM}`; }
-      else if (s.TYPE === 'S') { kind = 'semi'; label = `Semi ${s.RNUM}`; }
+      const nth = (s.SID.match(/[HSLF](\d+)$/) || [])[1] || s.RNUM;
+      if (s.TYPE === 'H') { kind = 'heat'; label = `Heat ${nth}`; }
+      else if (s.TYPE === 'S') { kind = 'semi'; label = `Semi ${nth}`; }
       else if (s.TYPE === 'L') { kind = 'lcq'; label = 'LCQ'; }
-      else if (discipline === 'MX') { kind = 'moto'; label = `Moto ${s.RNUM}`; }
-      else if (finals[s.CLS] > 1) { kind = 'moto'; label = `Race ${s.RNUM}`; } // Triple Crown races
+      else if (discipline === 'MX') { kind = 'moto'; label = `Moto ${nth}`; }
+      else if (finals[s.CLS] > 1) { kind = 'moto'; label = `Race ${nth}`; } // Triple Crown races
       else { kind = 'main'; label = 'Main Event'; }
       const vaultRaces = (racesByEvent.get(ev.id) || []).filter((r) => r.tier === k.tier && (!k.region || !r.region || r.region === k.region || k.region === 'Showdown'));
-      let race = vaultRaces.find((r) => r.kind === kind && (kind !== 'moto' || r.label === label));
+      // "250SX" with no region on a night only one region races: take the region from the Vault's race.
+      if (!k.region) k.region = vaultRaces.find((r) => r.region)?.region || null;
+      let race = vaultRaces.find((r) => r.kind === kind && (r.label === label || (kind === 'main' && r.kind === 'main') || (kind === 'overall')));
       if (!race) race = newRace(ev, k, kind, label);
       const leaderLaps = res.find((r) => r.laps)?.laps;
       if (leaderLaps) race.laps = leaderLaps;
@@ -231,6 +234,7 @@ export async function addAma(ctx, dir) {
       const name = xml.match(new RegExp(`CLS="${cls}" CLSNAME="([^"]+)"`))?.[1] || cls;
       if (/futures|jr|wmx|women/i.test(name)) continue;
       const k = classify(name.replace(/sx|mx/i, (m) => ` ${m}`), season, discipline);
+      if (!k.region) k.region = (racesByEvent.get(ev.id) || []).find((r) => r.tier === k.tier && r.region)?.region || null;
       const race = newRace(ev, k, 'qualifying', 'Combined qualifying');
       for (const r of q) {
         const rider = findRider(r.name);

@@ -29,7 +29,7 @@ async function meta() {
 // ---------- labels & formatting ----------
 const DISC = { SX: 'Supercross', MX: 'Motocross', SMX: 'SuperMotocross', MXGP: 'MXGP', MXoN: 'Motocross of Nations' };
 const disc = (d) => DISC[d] || d;
-const TIERS = { premier: '450 class', lites: '250 class', middle: '250 (500cc era)' };
+const TIERS = { premier: '450 class', lites: '250 class', middle: '250 (500cc era)', women: 'Women' };
 const KIND = { main: 'Main', overall: 'Overall', moto: 'Moto', heat: 'Heat', semi: 'Semi', lcq: 'LCQ', qualifying: 'Qualifying' };
 const cls = (c, region) => `${c}${region ? ` ${region}` : ''}`;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -113,7 +113,12 @@ const PRESETS = [
   ['Most wins by a non-American', { metric: 'wins', group: 'country' }],
   ['Winningest race numbers', { metric: 'wins', group: 'number' }],
   ['Most laps led in a single race', { metric: 'laps_led', group: 'rider_race' }],
-  ['Youngest 450 winners', { metric: 'youngest_win', tier: 'premier' }],
+  ['Two-stroke vs four-stroke wins', { metric: 'wins', group: 'stroke' }],
+  ['Winningest bike models', { metric: 'wins', group: 'model' }],
+  ['Most wins from a bad gate pick', { metric: 'bad_gate_wins' }],
+  ['Most wins in the rain', { metric: 'wins', weather: 'rain' }],
+  ['Most wins by under a second', { metric: 'close_wins' }],
+  ['Most laps led in one season', { metric: 'laps_led', group: 'rider_season' }],
 ];
 const finderHref = (p) => `/finder?${new URLSearchParams(p)}`;
 
@@ -157,6 +162,8 @@ function statTiles(s, m) {
   if (has('laps_led')) t.push(tile(n(s.laps_led), 'Laps led', true), tile(n(s.races_led), 'Races led'), tile(fmt(s.laps_led_pct, 'pct'), 'of laps led'), tile(n(s.wire_to_wire), 'Wire-to-wire wins'));
   if (has('holeshots')) t.push(tile(n(s.holeshots), 'Holeshots'), tile(n(s.holeshot_wins), 'Holeshot wins'));
   if (has('lap1_leads')) t.push(tile(fmt(s.avg_start, 'dec'), 'Avg lap-1 pos'), tile(n(s.comeback_wins), 'Wins from 5th+ on lap 1'));
+  if (has('avg_gate') && s.avg_gate) t.push(tile(fmt(s.avg_gate, 'dec'), 'Avg gate pick'), tile(n(s.bad_gate_wins), 'Wins from gate 10+'));
+  if (has('close_wins')) t.push(tile(n(s.close_wins), 'Wins by under 1s'));
   if (has('fastest_laps')) t.push(tile(n(s.fastest_laps), 'Fastest laps'));
   if (has('dnfs')) t.push(tile(n(s.dnfs), 'DNFs'));
   t.push(tile(n(s.venues_won), 'Tracks won at'), tile(n(s.seasons), 'Seasons'));
@@ -197,7 +204,7 @@ async function riderPage(slug) {
     </div>
     <div class="card">
       <div class="tabs" id="tabs">
-        ${['Seasons', 'Results', 'Tracks', 'Bikes & numbers', 'Finishes', 'Sessions'].map((t, i) => `<button data-t="${i}" class="${i ? '' : 'on'}">${t}</button>`).join('')}
+        ${['Seasons', 'Deep dive', 'Results', 'Tracks', 'Bikes & numbers', 'Finishes', 'Sessions'].map((t, i) => `<button data-t="${i}" class="${i ? '' : 'on'}">${t}</button>`).join('')}
       </div>
       <div id="tab-body"></div>
     </div>`;
@@ -210,6 +217,7 @@ async function riderPage(slug) {
 
   const tabs = [
     () => seasonTable(d),
+    () => deepDiveShell(d),
     () => resultsTab(d),
     () => `<div class="scroll"><table><thead><tr><th>Track</th><th></th><th class="n">Starts</th><th class="n">Wins</th><th class="n">Podiums</th><th class="n">Avg</th></tr></thead><tbody>
       ${d.venues.map((v) => `<tr><td><a href="${finderHref({ venue: v.venue, metric: 'wins' })}" data-link>${esc(v.venue)}</a></td><td class="muted small">${esc(disc(v.discipline))}</td>
@@ -222,7 +230,7 @@ async function riderPage(slug) {
     () => `<table><thead><tr><th>Session</th><th class="n">Starts</th><th class="n">Wins</th><th class="n">Podiums</th></tr></thead><tbody>
       ${d.sessions.map((s) => `<tr><td>${esc(disc(s.discipline))} ${esc(KIND[s.kind] || s.kind)}s</td><td class="n">${n(s.starts)}</td><td class="n big">${n(s.wins)}</td><td class="n">${n(s.podiums)}</td></tr>`).join('')}</tbody></table>`,
   ];
-  const show = (i) => { $('#tab-body').innerHTML = tabs[i](); if (i === 1) wireResults(d); };
+  const show = (i) => { $('#tab-body').innerHTML = tabs[i](); if (i === 1) wireDeepDive(d, slug); if (i === 2) wireResults(d); };
   $('#tabs').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
     $('#tabs').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
@@ -244,6 +252,64 @@ function seasonTable(d) {
     </tbody></table></div>`;
 }
 const ordinal = (k) => `${k}${['th', 'st', 'nd', 'rd'][(k % 100 > 10 && k % 100 < 14) || k % 10 > 3 ? 0 : k % 10]}`;
+
+// ---------- rider deep dive: any slice of one career, broken down any way ----------
+const DD_COLS = [
+  ['starts', 'Starts'], ['wins', 'Wins', 'int', true], ['podiums', 'Podiums'], ['top5', 'Top 5'], ['top10', 'Top 10'], ['win_pct', 'Win %', 'pct'],
+  ['podium_pct', 'Podium %', 'pct'], ['avg_finish', 'Avg finish', 'dec'], ['best_finish', 'Best'], ['dnfs', 'DNFs'], ['points', 'Points'],
+  ['laps_led', 'Laps led'], ['races_led', 'Races led'], ['wire_to_wire', 'Wire to wire'], ['holeshots', 'Holeshots'], ['lap1_leads', 'Led lap 1'],
+  ['avg_start', 'Avg lap-1 pos', 'dec'], ['avg_gained', 'Avg gained', 'dec'], ['comeback_wins', 'Wins from 5th+'], ['avg_gate', 'Avg gate', 'dec'],
+  ['fastest_laps', 'Fastest laps'], ['best_lap', 'Best lap', 'time'], ['avg_lap_rank', 'Avg lap rank', 'dec'], ['close_wins', 'Wins < 1s'], ['win_margin', 'Avg win margin', 'dec'],
+];
+function deepDiveShell(d) {
+  const m = META;
+  const discs = [...new Set(d.splits.map((x) => x.discipline))];
+  const tiers = [...new Set(d.splits.map((x) => x.tier))];
+  const venues = [...new Set(d.venues.map((v) => v.venue))].sort();
+  const bikes = d.bikes.map((b) => b.bike).filter((b, i, a) => a.indexOf(b) === i);
+  const seasons = [...new Set(d.bySeason.map((x) => x.season))].sort();
+  return `<form class="finder" id="dd">
+    <div class="finder-row">
+      <label class="fld"><span>Discipline</span><select name="discipline">${options(discs.map((x) => ({ value: x, label: disc(x) })), '', 'All')}</select></label>
+      <label class="fld"><span>Class</span><select name="tier">${options(tiers.map((t) => ({ value: t, label: TIERS[t] || t })), '', 'All')}</select></label>
+      <label class="fld"><span>Races</span><select name="session">${Object.entries(m.sessions).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
+      <label class="fld"><span>From</span><select name="from">${options(seasons, '', 'First')}</select></label>
+      <label class="fld"><span>To</span><select name="to">${options(seasons, '', 'Last')}</select></label>
+      <label class="fld"><span>Track</span><select name="venue">${options(venues, '', 'Any')}</select></label>
+      <label class="fld"><span>Brand</span><select name="bike">${options(bikes, '', 'Any')}</select></label>
+      <label class="fld wide"><span>Break down by</span><select name="by">${Object.entries(m.splits).map(([k, l]) => `<option value="${k}" ${k === 'season' ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+    </div></form><div id="dd-out"><div class="loading">Loading…</div></div>`;
+}
+function wireDeepDive(d, slug) {
+  const form = $('#dd');
+  const draw = async () => {
+    const p = Object.fromEntries(new FormData(form));
+    $('#dd-out').innerHTML = '<div class="loading">Loading…</div>';
+    try {
+      const r = await api('rider-stats', { ...p, rider: slug });
+      const cols = DD_COLS.filter(([k]) => r.summary[k] !== null && r.summary[k] !== undefined && (META.metrics[k]?.available ?? true));
+      const cell = (row, [k, , f, hot]) => `<td class="n ${hot ? 'big' : ''}">${fmt(row[k], f || 'int')}</td>`;
+      $('#dd-out').innerHTML = `
+        <div class="kpis">${cols.slice(0, 12).map(([k, l, f], i) => tile(fmt(r.summary[k], f || 'int'), l, i === 1)).join('')}</div>
+        ${r.rows.length ? `<div class="scroll"><table><thead><tr><th>${esc(META.splits[r.by])}</th>${cols.map(([, l]) => `<th class="n">${esc(l)}</th>`).join('')}</tr></thead><tbody>
+          ${r.rows.map((row) => `<tr><td><b>${esc(splitLabel(r.by, row.key))}</b></td>${cols.map((c) => cell(row, c)).join('')}</tr>`).join('')}
+        </tbody></table></div>` : r.by === 'none' ? '' : empty('No races match those filters.')}`;
+    } catch (err) { $('#dd-out').innerHTML = empty(esc(err.message)); }
+  };
+  form.addEventListener('change', draw);
+  draw();
+}
+function splitLabel(by, key) {
+  if (by === 'discipline') return disc(key);
+  if (by === 'tier') return TIERS[key] || key;
+  if (by === 'month') return MONTHS[+key - 1] || key;
+  if (by === 'gate') return `Gate pick ${key}`;
+  if (by === 'start') return `${ordinal(+key)} on lap 1`;
+  if (by === 'round') return `Round ${key}`;
+  if (by === 'age') return `Age ${key}`;
+  if (by === 'kind') { const [k, ...rest] = String(key).split(' '); return rest.join(' ') || KIND[k] || k; }
+  return key;
+}
 
 function resultsTab(d) {
   const discs = [...new Set(d.results.map((r) => r.discipline))];
@@ -350,16 +416,22 @@ async function finder(params) {
         ${sel('from', seasons, ['From', 'First season'])}
         ${sel('to', seasons, ['To', 'Latest'])}
       </div>
-      <details ${['venue', 'bike', 'country', 'number', 'team', 'state', 'start_max', 'start_min', 'age_max', 'age_min', 'round', 'holeshot', 'conditions', 'rider'].some((k) => q[k]) ? 'open' : ''}>
+      <details ${['venue', 'bike', 'country', 'number', 'team', 'state', 'start_max', 'start_min', 'age_max', 'age_min', 'round', 'holeshot', 'conditions', 'rider', 'model', 'stroke', 'gate_max', 'gate_min', 'weather', 'temp_max'].some((k) => q[k]) ? 'open' : ''}>
         <summary>More filters: track, brand, nationality, number, starts, age…</summary>
         <div class="finder-row">
           ${sel('venue', m.venues.map((v) => v.value), ['Track', 'Any'])}
           ${sel('bike', m.bikes.map((b) => b.value), ['Brand', 'Any'])}
           ${sel('country', m.countries.map((c) => c.value), ['Rider country', 'Any'])}
+          ${sel('model', (m.models || []).map((c) => c.value), ['Bike model', 'Any'])}
+          ${sel('stroke', [{ value: '2', label: 'Two-strokes' }, { value: '4', label: 'Four-strokes' }], ['Engine', 'Either'])}
           <label class="fld"><span>Race number</span><input name="number" value="${esc(q.number || '')}" placeholder="e.g. 4"></label>
           <label class="fld"><span>Round</span><input name="round" value="${esc(q.round || '')}" placeholder="e.g. 1" inputmode="numeric"></label>
           <label class="fld"><span>Lap-1 pos. at least</span><input name="start_min" value="${esc(q.start_min || '')}" placeholder="e.g. 10" inputmode="numeric"></label>
           <label class="fld"><span>Lap-1 pos. at most</span><input name="start_max" value="${esc(q.start_max || '')}" placeholder="e.g. 3" inputmode="numeric"></label>
+          <label class="fld"><span>Gate pick at most</span><input name="gate_max" value="${esc(q.gate_max || '')}" placeholder="e.g. 5" inputmode="numeric"></label>
+          <label class="fld"><span>Gate pick at least</span><input name="gate_min" value="${esc(q.gate_min || '')}" placeholder="e.g. 15" inputmode="numeric"></label>
+          <label class="fld"><span>Weather mentions</span><input name="weather" value="${esc(q.weather || '')}" placeholder="e.g. rain"></label>
+          <label class="fld"><span>Temp °F at most</span><input name="temp_max" value="${esc(q.temp_max || '')}" placeholder="e.g. 45" inputmode="numeric"></label>
           <label class="fld"><span>Age under</span><input name="age_max" value="${esc(q.age_max || '')}" placeholder="e.g. 21" inputmode="decimal"></label>
           <label class="fld"><span>Age at least</span><input name="age_min" value="${esc(q.age_min || '')}" placeholder="e.g. 30" inputmode="decimal"></label>
           <label class="fld"><span>Holeshot</span><select name="holeshot">${options([{ value: '1', label: 'Took the holeshot' }, { value: '0', label: 'Didn\'t' }], q.holeshot, 'Either')}</select></label>
@@ -438,7 +510,7 @@ async function seasonsPage() {
 
 async function seasonPage(dv, year) {
   loading();
-  const d = await api('season', { discipline: dv, season: year });
+  const [, d] = await Promise.all([meta(), api('season', { discipline: dv, season: year })]);
   document.title = `${year} ${disc(dv)} · Moto Stats`;
   const champs = {};
   for (const s of d.standings) (champs[`${s.series} · ${cls(s.class, s.region)}`] ||= []).push(s);
@@ -449,6 +521,8 @@ async function seasonPage(dv, year) {
     <h1 class="page-title">${year} ${esc(disc(dv))}</h1>
     <div class="controls"><a class="btn ghost" href="/season/${esc(dv)}/${year - 1}" data-link>← ${year - 1}</a><a class="btn ghost" href="/season/${esc(dv)}/${year + 1}" data-link>${year + 1} →</a>
       <a class="btn ghost" href="${finderHref({ discipline: dv, from: year, to: year, metric: 'wins' })}" data-link>Every stat for this season →</a></div>
+    ${d.story.length ? `<section class="card story"><h2>The ${year} season <span class="aside">${d.source ? `<a href="${esc(d.source)}" rel="noopener">Racer X's season story →</a>` : ''}</span></h2>
+      ${d.story.map((st) => `<div class="story-block"><h3>${esc(className(st))}</h3><p>${storyText(st, year)}</p></div>`).join('')}</section>` : ''}
     <section class="card"><h2>Rounds</h2><div class="scroll"><table><thead><tr><th>Rd</th><th>Date</th><th>Event</th><th>Winners</th></tr></thead><tbody>
       ${d.events.map((e) => `<tr><td class="rank">${e.round ?? ''}</td><td class="muted small">${date(e.date)}</td>
         <td>${eventLink(e.id, e.name || e.venue)}<div class="muted small">${esc([e.venue !== e.name && e.venue, e.city, e.state].filter(Boolean).join(', '))}${e.conditions ? ` · ${esc(e.conditions)}` : ''}</div></td>
@@ -462,9 +536,52 @@ async function seasonPage(dv, year) {
     </div>`;
 }
 
+// ---------- written season recap, built only from the results ----------
+const className = (st) => `${TIERS[st.tier] || st.class}${st.region ? ` ${st.region}` : ''}${st.tier !== 'women' && st.class !== (st.tier === 'premier' ? '450' : '250') ? ` (${st.class}cc)` : ''}`;
+const R = (x) => (x ? riderLink(x.name, x.slug) : '');
+const plural = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`;
+const listAnd = (a) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a.at(-1)}`);
+function storyText(st, year) {
+  const out = [];
+  const c = st.champion;
+  if (c) {
+    let line = `${R(c)} ${st.defended ? 'defended the title' : 'won the championship'}`;
+    if (c.bikes) line += ` on ${esc(c.bikes.split(',')[0])}`;
+    if (st.margin !== null && st.runner_up) {
+      line += st.margin === 0 ? `, level on points with ${R(st.runner_up)} and taking it on the tiebreaker`
+        : st.margin <= 5 ? `, edging ${R(st.runner_up)} by just ${plural(st.margin, 'point')}`
+        : st.margin >= 50 ? `, a runaway ${st.margin} points clear of ${R(st.runner_up)}`
+        : ` by ${plural(st.margin, 'point')} over ${R(st.runner_up)}`;
+    }
+    line += '.';
+    if (c.starts) line += ` ${c.wins ? `${plural(c.wins, 'win')} and ${plural(c.podiums, 'podium')}` : `Not a single win, but ${plural(c.podiums, 'podium')}`} from ${c.starts} starts.`;
+    if (!st.defended && st.previous && st.previous.slug !== c.slug) line += ` Last year's champion was ${R(st.previous)}.`;
+    out.push(line);
+  }
+  if (st.most_wins && (!c || st.most_wins.slug !== c.slug) && st.most_wins.wins) {
+    out.push(`${R(st.most_wins)} won the most races (${st.most_wins.wins}) but ${c ? 'not the title' : 'there were no final standings recorded'}.`);
+  }
+  if (st.races) {
+    const share = st.most_wins ? st.most_wins.wins / st.races : 0;
+    out.push(st.winners === 1 ? `One rider won all ${st.races} races.`
+      : share >= 0.6 ? `A season of domination: ${st.winners} different winners in ${st.races} races, and ${R(st.most_wins)} took ${st.most_wins.wins} of them.`
+      : st.winners >= 7 ? `Wide open: ${st.winners} different winners in ${st.races} races.`
+      : `${st.winners} different winners in ${st.races} races.`);
+  }
+  if (st.streak && st.streak.n >= 3) out.push(`${R(st.streak)} strung together ${st.streak.n} straight wins, from ${esc(st.streak.from)} to ${esc(st.streak.to)}.`);
+  if (st.first_time.length) out.push(`First career win${st.first_time.length > 1 ? 's' : ''} in the class: ${listAnd(st.first_time.map((f) => `${R(f)} (${date(f.date)})`))}.`);
+  if (st.brand) {
+    const total = st.brands.reduce((s2, b) => s2 + b.wins, 0);
+    out.push(st.brands.length === 1 ? `Every win went to ${esc(st.brand.bike)}.` : `${esc(st.brand.bike)} won ${st.brand.wins} of ${total}${st.brands.length > 2 ? `, with ${st.brands.length} brands reaching the top step` : ''}.`);
+  }
+  if (st.laps_led) out.push(`${R(st.laps_led)} led the most laps (${st.laps_led.laps}).`);
+  if (st.holeshots) out.push(`Most holeshots: ${R(st.holeshots)} (${st.holeshots.n}).`);
+  return out.join(' ');
+}
+
 async function eventPage(id) {
   loading();
-  const d = await api(`event/${id}`);
+  const [, d] = await Promise.all([meta(), api(`event/${id}`)]);
   const e = d.event;
   document.title = `${e.season} ${e.name || e.venue} · Moto Stats`;
   const classes = [...new Set(d.races.map((r) => cls(r.class, r.region)))];
@@ -477,7 +594,7 @@ async function eventPage(id) {
 }
 function raceCard(r) {
   const has = (k) => r.results.some((x) => x[k] !== null && x[k] !== undefined);
-  const cols = [['start_pos', 'Lap 1'], ['laps_led', 'Led'], ['best_lap_ms', 'Best lap'], ['gap', 'Gap'], ['points', 'Pts']].filter(([k]) => has(k));
+  const cols = [['gate', 'Gate'], ['start_pos', 'Lap 1'], ['laps_led', 'Led'], ['best_lap_ms', 'Best lap'], ['gap', 'Gap'], ['points', 'Pts']].filter(([k]) => has(k));
   return `<section class="card"><h2>${esc(r.label || KIND[r.kind])}${r.laps ? ` <span class="aside">${r.laps} laps</span>` : ''}</h2><div class="scroll"><table>
     <thead><tr><th class="n">Pos</th><th>Rider</th><th>Bike</th>${cols.map(([, l]) => `<th class="n">${l}</th>`).join('')}</tr></thead><tbody>
     ${r.results.map((x) => `<tr><td class="n">${posBadge(x.pos, x.status)}</td>

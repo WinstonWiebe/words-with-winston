@@ -185,3 +185,9 @@ details[open] summary { margin-bottom: 10px; }
 .card h3 { font-size: 18px; text-transform: uppercase; color: var(--ink-2); margin: 4px 0 8px; }
 .legend .sw-sx { background: var(--black); }
 .legend .sw-mx { background: var(--orange); }
+
+/* season recap */
+.story-block { padding: 10px 0; border-top: 1px solid var(--line); }
+.story-block:first-of-type { border-top: 0; }
+.story-block p { margin: 4px 0 0; font-size: 15.5px; line-height: 1.65; max-width: 860px; }
+.story-block a { font-weight: 600; text-decoration: none; border-bottom: 1px solid var(--orange); }

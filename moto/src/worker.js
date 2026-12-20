@@ -152,6 +152,8 @@ const FILTERS = {
   from: (v) => ['e.season >= ?', int(v)],
   to: (v) => ['e.season <= ?', int(v)],
   venue: (v) => ['e.venue = ?', v],
+  // A track, event name or city, typed loosely: "Anaheim", "Red Bud", "Daytona".
+  place: (v) => ["(REPLACE(e.venue, ' ', '') LIKE ?1x OR REPLACE(e.name, ' ', '') LIKE ?1x OR REPLACE(e.city, ' ', '') LIKE ?1x)", `%${v.replace(/\s+/g, '')}%`, 3],
   state: (v) => ['e.state = ?', v],
   event_country: (v) => ['e.country = ?', v],
   conditions: (v) => ['e.conditions = ?', v],
@@ -184,9 +186,9 @@ function where(q, extra = []) {
   for (const [name, fn] of Object.entries(FILTERS)) {
     const v = text(q.get(name));
     if (v === null) continue;
-    const [sql, arg] = fn(v);
+    const [sql, arg, times = 1] = fn(v);
     if (arg === null || Number.isNaN(arg)) continue;
-    conds.push(sql); args.push(arg);
+    conds.push(sql.replaceAll('?1x', '?')); for (let i = 0; i < times; i++) args.push(arg);
   }
   return { sql: conds.join(' AND '), args };
 }
@@ -385,6 +387,26 @@ async function search(db, q) {
     ORDER BY wins DESC, r.name LIMIT 25`, `${term}%`, `% ${term}%`, term.replace(/^#/, ''));
 }
 
+// One search box for everything: riders, races and tracks, and seasons. "2004", "anaheim 2010",
+// "red bud", "carmichael", "supercross 1998".
+async function lookup(db, q) {
+  const term = text(q.get('q'), 80) || '';
+  const year = Number((term.match(/\b(19[7-9]\d|20\d\d)\b/) || [])[1]) || null;
+  const discWord = /\bsupercross|\bsx\b/i.test(term) ? 'SX' : /\bmotocross|\bmx\b|\boutdoors?\b|\bnationals?\b/i.test(term) ? 'MX' : null;
+  const rest = term.replace(/\b(19[7-9]\d|20\d\d)\b/, '').replace(/\b(supercross|motocross|sx|mx|outdoors?|nationals?|season|results?)\b/gi, '').trim();
+  const flat = `%${rest.replace(/\s+/g, '')}%`;
+  const [riders, events, seasons] = await Promise.all([
+    rest.length >= 2 ? search(db, new URLSearchParams({ q: rest })).then((r) => r.slice(0, 6)) : [],
+    rest.length >= 3 ? all(db, `SELECT e.id, e.discipline, e.season, e.round, e.name, e.venue, e.city, e.state, e.date FROM events e
+        WHERE (REPLACE(e.name, ' ', '') LIKE ? OR REPLACE(e.venue, ' ', '') LIKE ? OR REPLACE(e.city, ' ', '') LIKE ?)
+          ${year ? 'AND e.season = ?' : ''} ${discWord ? 'AND e.discipline = ?' : ''}
+        ORDER BY e.date DESC LIMIT 8`, flat, flat, flat, ...(year ? [year] : []), ...(discWord ? [discWord] : [])) : [],
+    year ? all(db, `SELECT discipline, season, COUNT(*) AS rounds FROM events WHERE season = ? ${discWord ? 'AND discipline = ?' : ''} GROUP BY discipline
+        ORDER BY CASE discipline WHEN 'SX' THEN 1 WHEN 'MX' THEN 2 WHEN 'SMX' THEN 3 ELSE 4 END`, year, ...(discWord ? [discWord] : [])) : [],
+  ]);
+  return { riders, events, seasons };
+}
+
 // Event list for the Results page: filter by discipline, season and track.
 async function events(db, q) {
   const where = [], args = [];
@@ -461,7 +483,7 @@ async function rider(db, slug) {
   const streakQ = new URLSearchParams({ rider: slug });
   const [winStreak, podiumStreak] = await Promise.all([streaks(db, streakQ, 'x.pos = 1', 1), streaks(db, streakQ, 'x.pos <= 3', 1)]);
   return {
-    rider: r, career, splits, bySeason, sessions, titles, finishes, venues, bikes, numbers, results,
+    rider: r, career, splits, bySeason: foldShowdown(bySeason), sessions, titles, finishes, venues, bikes, numbers, results,
     streaks: { win: winStreak[0] || null, podium: podiumStreak[0] || null }, first_win_event: wins?.ids || null,
   };
 }
@@ -498,6 +520,25 @@ async function riderSplit(db, q) {
       ${FROM} WHERE ${w.sql} AND ${split.key} IS NOT NULL GROUP BY 1 ORDER BY ${split.order || 'wins DESC, podiums DESC, starts DESC'} LIMIT 300`, ...w.args);
   }
   return { rider: slug, summary, by: q.get('by') || 'season', rows };
+}
+
+// A rider's East/West Showdown race joins their East or West season row instead of
+// showing up as a one-race season of its own.
+function foldShowdown(rows) {
+  const SUM = ['starts', 'wins', 'podiums', 'seconds', 'thirds', 'top5', 'top10', 'dnfs', 'points', 'laps_led', 'races_led', 'wire_to_wire',
+    'lead_lost', 'holeshots', 'holeshot_wins', 'lap1_leads', 'top5_starts', 'comeback_wins', 'bad_gate_wins', 'close_wins', 'fastest_laps'];
+  const out = [];
+  for (const row of rows) {
+    if (row.region !== 'Showdown') { out.push(row); continue; }
+    const h = rows.find((x) => x !== row && x.season === row.season && x.series === row.series && x.class === row.class && (x.region === 'East' || x.region === 'West'));
+    if (!h) { out.push(row); continue; }
+    const n = (h.starts || 0) + (row.starts || 0);
+    if (h.avg_finish !== null && row.avg_finish !== null) h.avg_finish = (h.avg_finish * h.starts + row.avg_finish * row.starts) / n;
+    for (const f of SUM) if (row[f] !== null && row[f] !== undefined) h[f] = (h[f] || 0) + row[f];
+    if (n) { h.win_pct = (100 * h.wins) / n; h.podium_pct = (100 * h.podiums) / n; }
+    if (row.best_finish && (!h.best_finish || row.best_finish < h.best_finish)) h.best_finish = row.best_finish;
+  }
+  return out;
 }
 
 async function season(db, q) {
@@ -537,14 +578,31 @@ async function season(db, q) {
              WHERE s.discipline = ? AND s.season = ? AND s.pos = 1`, discipline, year - 1),
   ]);
 
+  // The East/West Showdown is one race that counts for both 250SX championships, not a class of its own.
+  // Fold each rider's Showdown result into the region they raced that year, and tell its story separately.
+  const SD = 'Showdown';
+  const home = new Map();
+  for (const l of leaders) if (l.region && l.region !== SD) {
+    const k = `${l.slug}|${l.tier}`;
+    if (!home.has(k) || home.get(k).starts < l.starts) home.set(k, l);
+  }
+  const showdowns = winners.filter((w) => w.region === SD);
+  for (const l of leaders.filter((x) => x.region === SD)) {
+    const h = home.get(`${l.slug}|${l.tier}`);
+    if (!h) continue;
+    h.avg = h.avg !== null && l.avg !== null ? Math.round(((h.avg * h.starts + l.avg * l.starts) / (h.starts + l.starts)) * 10) / 10 : h.avg;
+    for (const f of ['wins', 'podiums', 'laps_led', 'holeshots', 'starts']) h[f] = l[f] === null ? h[f] : (h[f] || 0) + l[f];
+  }
+  const leadersOut = leaders.filter((x) => x.region !== SD).sort((a, b) => (a.tier === b.tier ? (a.region || '').localeCompare(b.region || '') || b.wins - a.wins || b.podiums - a.podiums : a.tier === 'premier' ? -1 : 1));
+  const regionOf = (x) => (x.region === SD ? home.get(`${x.slug}|${x.tier}`)?.region ?? null : x.region);
   // Build one recap per class.
   const key = (x) => `${x.class}|${x.region || ''}`;
   const groups = new Map();
   const g = (x) => groups.get(key(x)) || groups.set(key(x), { class: x.class, tier: x.tier, region: x.region || '', leaders: [], winners: [], firsts: [], brands: [] }).get(key(x));
-  for (const l of leaders) g(l).leaders.push(l);
-  for (const w of winners) g(w).winners.push(w);
-  for (const f of firsts) g(f).firsts.push(f);
-  for (const b of brands) g(b).brands.push(b);
+  for (const l of leadersOut) g(l).leaders.push(l);
+  for (const w of winners) if (w.region !== SD) g(w).winners.push(w);
+  for (const f of firsts) { const r = regionOf(f); if (r !== null || f.region !== SD) g({ ...f, region: r }).firsts.push(f); }
+  for (const b of brands) if (b.region !== SD) g(b).brands.push(b);
   const story = [...groups.values()].map((grp) => {
     const table = standings.filter((s) => s.class === grp.class && (s.region || '') === grp.region);
     const champ = table.find((s) => s.pos === 1), second = table.find((s) => s.pos === 2);
@@ -573,10 +631,12 @@ async function season(db, q) {
       brand: grp.brands[0] || null, brands: grp.brands,
       laps_led: lapsLeader ? { name: lapsLeader.name, slug: lapsLeader.slug, laps: lapsLeader.laps_led } : null,
       holeshots: hsLeader ? { name: hsLeader.name, slug: hsLeader.slug, n: hsLeader.holeshots } : null,
+      showdown: grp.region === 'East' || grp.region === 'West'
+        ? showdowns.filter((w) => w.tier === grp.tier).map((w) => ({ name: w.name, slug: w.slug, event: w.event }))[0] || null : null,
     };
   }).sort((a, b) => (a.tier === b.tier ? a.region.localeCompare(b.region) : a.tier === 'premier' ? -1 : 1));
   const SRC = { SX: 'sx', MX: 'mx', SMX: 'smx', WMX: 'wmx' };
-  return { discipline, season: year, events, standings, leaders, story, source: SRC[discipline] ? `https://vault.racerxonline.com/${year}/${SRC[discipline]}/intro` : null };
+  return { discipline, season: year, events, standings, leaders: leadersOut, story, source: SRC[discipline] ? `https://vault.racerxonline.com/${year}/${SRC[discipline]}/intro` : null };
 }
 
 async function event(db, id) {
@@ -636,6 +696,7 @@ async function route(request, env) {
   if (p === '/api/compare') return compare(db, q);
   if (p === '/api/riders') return ridersByLetter(db, q);
   if (p === '/api/events') return events(db, q);
+  if (p === '/api/lookup') return lookup(db, q);
   if (p === '/api/rider-stats') return riderSplit(db, q);
   if (p === '/api/streaks') {
     const s = STREAKS[q.get('kind') || 'win_streak'] || bad('Unknown streak');

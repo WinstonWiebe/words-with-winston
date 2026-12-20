@@ -229,7 +229,8 @@ export async function addAma(ctx, dir) {
     for (const day of xml.matchAll(/<C D="([^"]*)">([\s\S]*?)<\/C>/g)) {
       for (const f of day[2].matchAll(/<F ([^>]*)>/g)) {
         const a = Object.fromEntries([...f[1].matchAll(/(\w+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
-        if (!/^[HSLF]$/.test(a.TYPE) || /futures|jr|wmx|women|amateur|vet/i.test(a.CLSNAME)) continue;
+        // Only the pro classes. KTM Junior, Supermini, Futures, All-Stars and the Monster Energy Cup are left out.
+        if (!/^[HSLF]$/.test(a.TYPE) || !/^(450|250)\s?(SX|MX)$/i.test(a.CLSNAME.trim())) continue;
         sessions.push({ ...a, day: isoDay(day[1]) });
       }
     }
@@ -284,7 +285,7 @@ export async function addAma(ctx, dir) {
       const q = parseQual(await read(`${cls}QCOVR`));
       if (!q.length) continue;
       const name = xml.match(new RegExp(`CLS="${cls}" CLSNAME="([^"]+)"`))?.[1] || cls;
-      if (/futures|jr|wmx|women/i.test(name)) continue;
+      if (!/^(450|250)\s?(SX|MX)$/i.test(name.trim())) continue;
       const k = classify(name.replace(/sx|mx/i, (m) => ` ${m}`), season, discipline);
       if (!k.region) k.region = (racesByEvent.get(ev.id) || []).find((r) => r.tier === k.tier && r.region)?.region || null;
       M.addQualifying(ev, k, q);

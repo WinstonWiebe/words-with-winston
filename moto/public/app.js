@@ -37,7 +37,7 @@ const SUFFIX = { SX: 'SX', MX: 'MX', SMX: ' SMX' };
 // Class names the way fans write them: 450SX, 250SX East, 125MX, 500MX.
 function classLabel(c, d, region) {
   const base = /^\d+$/.test(String(c)) && SUFFIX[d] ? `${c}${SUFFIX[d]}` : c === 'WMX' ? 'WMX' : String(c ?? '');
-  return `${base}${region ? ` ${region}` : ''}`;
+  return `${base}${region ? ` ${region === 'Showdown' ? 'East/West Showdown' : region}` : ''}`;
 }
 const TIER_PLAIN = { premier: '450 class', lites: '250 class', middle: '250 class (500cc era)', women: "Women's" };
 function tierLabel(t, d) {
@@ -152,8 +152,71 @@ function searchBox(input, list, onPick) {
   });
   document.addEventListener('click', (e) => { if (!list.contains(e.target) && e.target !== input) close(); });
 }
+// The search-everything box: riders, races and tracks, seasons, and a question for the Stat finder.
+function lookupBox(input, list) {
+  let timer, items = [], sel = -1, seq = 0;
+  input.setAttribute('role', 'combobox'); input.setAttribute('aria-autocomplete', 'list'); input.setAttribute('aria-expanded', 'false');
+  const close = () => { list.hidden = true; sel = -1; input.setAttribute('aria-expanded', 'false'); };
+  const askItem = (q) => ({ section: 'Ask', href: `/finder?ask=${encodeURIComponent(q)}`, title: `Ask the Stat finder: “${q}”`, sub: 'For questions like “most laps led in 2010” or “Tomac wins at Anaheim”' });
+  const draw = () => {
+    list.hidden = false; input.setAttribute('aria-expanded', 'true');
+    let last = '';
+    list.innerHTML = items.map((h, i) => {
+      const head = h.section !== last ? `<div class="hit-sec">${esc(h.section)}</div>` : '';
+      last = h.section;
+      return `${head}<a class="hit ${i === sel ? 'sel' : ''}" href="${esc(h.href)}" data-i="${i}"><span class="nm">${esc(h.title)}<span class="sub">${esc(h.sub || '')}</span></span>${h.right ? `<span class="w">${h.right}</span>` : ''}</a>`;
+    }).join('');
+  };
+  const load = async (q) => {
+    const mine = ++seq;
+    const d = await api('lookup', { q }).catch(() => ({ riders: [], events: [], seasons: [] }));
+    if (mine !== seq) return;
+    const seasons = d.seasons.map((x) => ({ section: 'Seasons', href: seasonHref(x.discipline, x.season), title: `${x.season} ${DISC_LONG[x.discipline] || x.discipline}`, sub: `${x.rounds} rounds, winners and standings` }));
+    // "anaheim 2010": the races first; "2004" on its own: the seasons first.
+    const placeFirst = d.events.length && /[a-z]{3}/i.test(q.replace(/\b(supercross|motocross|season)\b/gi, ''));
+    items = [
+      ...(placeFirst ? [] : seasons),
+      ...d.riders.map((h) => ({ section: 'Riders', href: riderHref(h.slug), title: h.name, sub: [h.number && `#${h.number}`, h.country, h.years].filter(Boolean).join(' · '), right: `${big(n(h.wins))} wins` })),
+      ...d.events.map((e) => ({ section: 'Races', href: eventHref(e.id, e), title: `${e.season} ${e.name || e.venue}`, sub: `${disc(e.discipline)}${e.round ? `, round ${e.round}` : ''} · ${[e.venue !== e.name && e.venue, e.city, e.state].filter(Boolean).join(', ')} · ${date(e.date)}` })),
+      ...(placeFirst ? seasons : []),
+      askItem(q),
+    ];
+    sel = -1; draw();
+  };
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 2) return close();
+    timer = setTimeout(() => load(q), 140);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' && !list.hidden) { sel = Math.min(sel + 1, items.length - 1); draw(); e.preventDefault(); }
+    if (e.key === 'ArrowUp' && !list.hidden) { sel = Math.max(sel - 1, 0); draw(); e.preventDefault(); }
+    if (e.key === 'Escape') close();
+  });
+  list.addEventListener('click', (e) => { const a = e.target.closest('.hit'); if (!a) return; e.preventDefault(); close(); go(items[+a.dataset.i].href); });
+  document.addEventListener('click', (e) => { if (!list.contains(e.target) && e.target !== input) close(); });
+  // Enter: the highlighted item; otherwise a question goes to the Stat finder, anything else to the best match.
+  return async () => {
+    const q = input.value.trim();
+    if (!q) return;
+    if (sel >= 0 && items[sel]) { close(); return go(items[sel].href); }
+    const question = /\b(most|least|fewest|who|how|wins?|podiums?|laps led|holeshots?|top|best|fastest|record)\b/i.test(q) && q.split(' ').length > 1;
+    if (!question) {
+      if (!items.length || items.at(-1).href !== askItem(q).href) { clearTimeout(timer); await load(q); }
+      const first = items.find((h) => h.section !== 'Ask');
+      if (first) { close(); return go(first.href); }
+    }
+    close(); go(askItem(q).href);
+  };
+}
+function wireLookup(id) {
+  const enter = lookupBox($(`#${id}`), $(`#${id}-hits`));
+  $(`#${id}-form`).addEventListener('submit', (e) => { e.preventDefault(); enter(); });
+}
+
 const searchForm = (id, placeholder, boxed) => `<form class="search ${boxed ? 'boxed' : ''}" id="${id}-form" role="search">
-    <label class="skip" for="${id}">Search riders</label>
+    <label class="skip" for="${id}">Search</label>
     <input id="${id}" type="search" placeholder="${esc(placeholder)}" autocomplete="off">
     <button class="button" type="submit">Search</button>
     <div class="hits" id="${id}-hits" hidden></div></form>`;
@@ -209,8 +272,8 @@ async function home() {
         <div class="feature-text">
           <p class="label">Look it up.</p>
           <h1 class="headline">Every motocross and supercross result, ${m.first_season || 1972} to now.</h1>
-          <p class="feature-intro">Wins, podiums, titles, laps led, holeshots, gate picks and streaks for every rider who has lined up in a pro race.</p>
-          ${searchForm('q', 'Search a rider by name or number')}
+          <p class="feature-intro">Look up any rider, race, track or season, or ask a question like “most laps led in 2010”.</p>
+          ${searchForm('q', 'Search a rider, race, track or year')}
         </div>
         <div class="feature-mark"><img src="/logo/mark-white.svg" alt="" width="300" height="224"></div>
       </div>
@@ -230,7 +293,7 @@ async function home() {
         <p class="note"><a href="/finder" data-link>Build your own in the Stat finder</a> or <a href="/records" data-link>browse the records</a>.</p>
       </section>
     </div>`;
-  wireSearch('q');
+  wireLookup('q');
   if (!m.results) return;
   const sx = m.disciplines.find((d) => d.value === 'SX');
   const [season, leaders] = await Promise.all([
@@ -261,7 +324,7 @@ function winnersOf(str, d) {
   for (const w of (str || '').split('|').filter(Boolean)) {
     const [c, nm, sl] = w.split('~');
     const k = /^(450|500)/.test(c) ? 'premier' : /^(250|125)/.test(c) ? 'lites' : 'other';
-    out[k].push(`${riderLink(nm, sl)}${/ (East|West|Showdown)/.test(c) ? ` <span class="muted">(${esc(c.split(' ').slice(1).join(' '))})</span>` : ''}`);
+    out[k].push(`${riderLink(nm, sl)}${/ (East|West|Showdown)/.test(c) ? ` <span class="muted">(${esc(c.split(' ').slice(1).join(' ').replace('Showdown', 'East/West Showdown'))})</span>` : ''}`);
   }
   return out;
 }
@@ -517,89 +580,258 @@ function finishChart(rows) {
 }
 
 // ---------- Stat finder ----------
+// Plain questions → filters. "most laps led in 450 supercross since 2010", "Tomac wins at Anaheim",
+// "holeshots by brand in the 2010s", "fewest DNFs 250 motocross 2015".
+const ASK_METRICS = [
+  [/\blaps? led\b|\bled the most laps\b/, { metric: 'laps_led' }],
+  [/\braces led\b/, { metric: 'races_led' }],
+  [/\bholeshot wins?\b|\bwins? from the holeshot\b/, { metric: 'holeshot_wins' }],
+  [/\bholeshots?\b/, { metric: 'holeshots' }],
+  [/\bwire[- ]to[- ]wire\b/, { metric: 'wire_to_wire' }],
+  [/\bled lap (1|one)\b/, { metric: 'lap1_leads' }],
+  [/\bpoles?\b|\bfastest qualif\w*\b|\bqualifying wins?\b/, { metric: 'wins', session: 'qualifying' }],
+  [/\bheat (race )?wins?\b|\bheats?\b/, { metric: 'wins', session: 'heat' }],
+  [/\blcq( wins?)?\b|\blast chance\b/, { metric: 'wins', session: 'lcq' }],
+  [/\bsemi( wins?)?\b/, { metric: 'wins', session: 'semi' }],
+  [/\bmoto wins?\b|\bmotos\b/, { metric: 'wins', session: 'moto' }],
+  [/\bcomeback\b|\bfrom the back\b|\bbad start\b|\bfrom 5th\b/, { metric: 'comeback_wins' }],
+  [/\bbad gate\b|\bgate (pick )?10\b/, { metric: 'bad_gate_wins' }],
+  [/\bgate picks?\b/, { metric: 'avg_gate' }],
+  [/\bunder (a|1) second\b|\bclose wins?\b|\bclosest\b/, { metric: 'close_wins' }],
+  [/\bblowouts?\b|\bby 10\b/, { metric: 'blowouts' }],
+  [/\bwinning margin\b|\bmargin\b/, { metric: 'win_margin' }],
+  [/\bfastest laps?\b/, { metric: 'fastest_laps' }],
+  [/\bbest lap\b|\bquickest lap\b|\blap times?\b/, { metric: 'best_lap' }],
+  [/\bwin (rate|%|percentage)\b|\bwin pct\b/, { metric: 'win_pct' }],
+  [/\bpodium (rate|%|percentage)\b/, { metric: 'podium_pct' }],
+  [/\baverage finish\b|\bavg finish\b/, { metric: 'avg_finish' }],
+  [/\bdnf'?s?\b|\bdid not finish\b/, { metric: 'dnfs' }],
+  [/\bpodiums?\b/, { metric: 'podiums' }],
+  [/\btop (5|five)s?\b/, { metric: 'top5' }],
+  [/\btop (10|ten)s?\b/, { metric: 'top10' }],
+  [/\b(second|2nd) places?\b|\bseconds\b/, { metric: 'seconds' }],
+  [/\b(third|3rd) places?\b/, { metric: 'thirds' }],
+  [/\bfirst[- ]time winners\b/, { metric: 'first_time_winners' }],
+  [/\bdifferent winners\b|\bwinners\b/, { metric: 'winners' }],
+  [/\btwo[- ]stroke wins\b/, { metric: 'two_stroke_wins' }],
+  [/\bfour[- ]stroke wins\b/, { metric: 'four_stroke_wins' }],
+  [/\b(different )?tracks won\b|\bwon at the most tracks\b/, { metric: 'venues_won' }],
+  [/\bseasons with a win\b/, { metric: 'seasons_won' }],
+  [/\bpoints\b/, { metric: 'points' }],
+  [/\bstarts\b|\bmost races\b|\braced the most\b/, { metric: 'starts' }],
+  [/\bseasons\b/, { metric: 'seasons' }],
+  [/\bwins?\b|\bvictor(y|ies)\b|\bwon\b/, { metric: 'wins' }],
+];
+const ASK_GROUPS = [
+  [/\bin (a|one) single race\b|\bin (a|one) race\b|\bsingle race\b/, 'rider_race'],
+  [/\bin (a|one) (single )?season\b|\bsingle season\b/, 'rider_season'],
+  [/\bat (a|one) (single )?track\b/, 'rider_venue'],
+  [/\bon (a|one) brand\b/, 'rider_bike'],
+  [/\bby (brand|manufacturer|make)s?\b|\bbrands\b|\bmanufacturers\b/, 'bike'],
+  [/\bby (bike|model)s?\b|\bmodels\b/, 'model'],
+  [/\bby track\b|\bwhich tracks?\b/, 'venue'],
+  [/\bby (season|year)\b|\bwhich (season|year)\b/, 'season'],
+  [/\bby decade\b/, 'decade'],
+  [/\bby (country|nationality)\b|\bcountries\b/, 'country'],
+  [/\bby state\b/, 'state'],
+  [/\bby (race )?number\b|\bnumbers\b/, 'number'],
+  [/\bby team\b|\bteams\b/, 'team'],
+  [/\btwo[- ]strokes? (vs|versus|against) four[- ]strokes?\b|\bby engine\b/, 'stroke'],
+];
+const STOP = new Set('most the in of a an by with who has have had ever all time alltime career rider riders race races class show me what which list are is was for on at from to and since after before during between than more less least fewest best worst top highest lowest number many how much did do does any every one single season seasons year years era'.split(' '));
+const DEMONYM = { american: 'USA', americans: 'USA', australian: 'Australia', australians: 'Australia', french: 'France', canadian: 'Canada', japanese: 'Japan', british: 'United Kingdom', english: 'United Kingdom', german: 'Germany', dutch: 'Netherlands', swedish: 'Sweden', belgian: 'Belgium', italian: 'Italy', kiwi: 'New Zealand', 'south african': 'South Africa' };
+
+async function parseQuestion(raw, m) {
+  let t = ` ${raw.toLowerCase().replace(/[’']/g, "'").replace(/[?!.,]/g, ' ').replace(/\s+/g, ' ')} `;
+  const p = {};
+  const take = (re) => { const hit = t.match(re); if (hit) t = t.replace(new RegExp(re.source, 'g'), ' '); return hit; };
+  // classes written together: 450sx, 250mx, 250sx east
+  let c;
+  if ((c = take(/\b(450|250|125|500)\s?(sx|mx)\b/))) { p.discipline = c[2].toUpperCase(); if (c[1] === '450') p.tier = 'premier'; else if (c[1] === '250') p.tier = 'lites'; else p.class = c[1]; }
+  if (take(/\bsupermotocross\b|\bsmx\b|\bplayoffs?\b/)) p.discipline = 'SMX';
+  else if (take(/\bsupercross\b|\bsx\b|\bindoors?\b|\bstadium\b/)) p.discipline = 'SX';
+  else if (take(/\bmotocross\b|\bmx\b|\boutdoors?\b|\bnationals?\b|\bpro motocross\b/)) p.discipline = 'MX';
+  else if (take(/\bwomen'?s?\b|\bwmx\b/)) p.discipline = 'WMX';
+  if (!p.tier && !p.class) {
+    if (take(/\b450s?\b|\bpremier\b|\bopen class\b/)) p.tier = 'premier';
+    else if (take(/\b250s?\b|\blites\b/)) p.tier = 'lites';
+    else if ((c = take(/\b(125|500)s?\b/))) p.class = c[1];
+  }
+  if ((c = take(/\b(east|west)\b/))) p.region = c[1][0].toUpperCase() + c[1].slice(1);
+  // years
+  const yr = (y) => (y.length === 2 ? (Number(y) > 50 ? 1900 : 2000) + Number(y) : Number(y));
+  if ((c = take(/\b(?:from |between )?((?:19|20)\d\d)\s?(?:-|–|to|and|through)\s?((?:19|20)?\d\d)\b/))) { p.from = yr(c[1]); p.to = c[2].length === 2 ? Math.floor(p.from / 100) * 100 + Number(c[2]) : yr(c[2]); }
+  else if ((c = take(/\b(?:the )?((?:19|20)?\d0)'?s\b/))) { const d = yr(c[1].length === 2 ? c[1] : c[1]); p.from = d; p.to = d + 9; }
+  else if ((c = take(/\b(?:since|after) ((?:19|20)\d\d)\b/))) p.from = Number(c[1]) + (/after/.test(c[0]) ? 1 : 0);
+  else if ((c = take(/\bbefore ((?:19|20)\d\d)\b/))) p.to = Number(c[1]) - 1;
+  else if ((c = take(/\b(?:in )?((?:19|20)\d\d)\b/))) { p.from = Number(c[1]); p.to = Number(c[1]); }
+  else if (take(/\bthis (year|season)\b/)) { p.from = m.last_season; p.to = m.last_season; }
+  else if (take(/\blast (year|season)\b/)) { p.from = m.last_season - 1; p.to = m.last_season - 1; }
+  // order
+  if (take(/\b(fewest|least|lowest|worst|slowest)\b/)) p.order = 'asc';
+  // grouping, then the stat
+  for (const [re, g] of ASK_GROUPS) if (take(re)) { p.group = g; break; }
+  for (const [re, v] of ASK_METRICS) if (take(re)) { Object.assign(p, v); break; }
+  if (/\bnon[- ]american|\bforeign|\boutside the us\b/.test(raw.toLowerCase()) && !p.group) p.group = 'country';
+  // engine, brand, country, track
+  if (take(/\btwo[- ]strokes?\b|\b2[- ]strokes?\b/)) p.stroke = '2';
+  else if (take(/\bfour[- ]strokes?\b|\b4[- ]strokes?\b/)) p.stroke = '4';
+  for (const b of m.bikes.map((x) => x.value)) {
+    const re = new RegExp(`\\b${b.toLowerCase().replace(/[-\s]/g, '[- ]?')}s?\\b`);
+    if (re.test(t)) { if (p.group !== 'bike') p.bike = b; t = t.replace(re, ' '); break; }
+  }
+  for (const [w, country] of Object.entries(DEMONYM)) if (take(new RegExp(`\\b${w}\\b`))) { p.country = country; break; }
+  for (const co of m.countries.map((x) => x.value)) if (co.length > 3 && take(new RegExp(`\\b(from )?${co.toLowerCase()}\\b`))) { p.country = co; break; }
+  if ((c = take(/\b(?:at|in) ([a-z][a-z .'-]{2,30}?)(?= by | in | since | before | after | during |$| (?:19|20)\d\d)/))) {
+    const place = c[1].trim();
+    if (place && !STOP.has(place)) p.place = place;
+  }
+  if ((c = take(/#\s?(\d{1,3})\b|\bnumber (\d{1,3})\b/))) p.number = c[1] || c[2];
+  // whatever is left may be a rider's name
+  const rest = t.split(' ').filter((w) => w.length > 1 && !STOP.has(w)).join(' ');
+  if (rest.length >= 3) {
+    const hits = await api('search', { q: rest }).catch(() => []);
+    const words = rest.split(' ');
+    const hit = hits.find((h) => words.every((w) => h.name.toLowerCase().includes(w)));
+    if (hit) { p.rider = hit.slug; p._riderName = hit.name; }
+    else if (!p.place && words.length <= 3) p.place = rest; // "most wins Daytona"
+  }
+  if (!p.metric) p.metric = 'wins';
+  return p;
+}
+
+// The common stats, shown first in the Stat box.
+const POPULAR = ['wins', 'podiums', 'top5', 'starts', 'laps_led', 'holeshots', 'win_pct', 'avg_finish', 'fastest_laps', 'comeback_wins', 'close_wins', 'dnfs'];
+
 async function finder(params) {
   const m = await meta();
   const q = Object.fromEntries(params);
+  if (q.ask && !q.metric) {
+    const p = await parseQuestion(q.ask, m);
+    delete p._riderName;
+    history.replaceState(null, '', `/finder?${new URLSearchParams({ ...p, ask: q.ask })}`);
+    return render();
+  }
   const metric = q.metric || 'wins';
-  setMeta('Stat finder', 'Rank riders, brands, tracks and seasons by any stat: wins, podiums, laps led, holeshots, gate picks and more.');
-  const metricGroups = {};
-  for (const [k, v] of Object.entries(m.metrics)) (metricGroups[v.group] ||= []).push([k, v]);
-  const sel = (name, list, [label, all]) => `<label class="fld"><span>${esc(label)}</span><select name="${name}">${options(list, q[name], all)}</select></label>`;
+  setMeta('Stat finder', 'Ask a question about motocross and supercross results and get the answer: wins, podiums, laps led, holeshots and more.');
+  const more = Object.entries(m.metrics).filter(([k]) => !POPULAR.includes(k));
+  const groups = {};
+  for (const [k, v] of more) (groups[v.group] ||= []).push([k, v]);
+  const opt = ([k, v]) => `<option value="${k}" ${k === metric ? 'selected' : ''} ${v.available ? '' : 'disabled'}>${esc(v.label)}${v.available ? '' : ' (no data yet)'}</option>`;
+  const decades = [...new Set(m.seasons.map((y) => Math.floor(y / 10) * 10))].sort((a, b) => b - a);
+  const yearsVal = q.from && q.to ? (q.from === q.to ? `y${q.from}` : Number(q.to) - Number(q.from) === 9 && Number(q.from) % 10 === 0 ? `d${q.from}` : 'custom') : q.from || q.to ? 'custom' : '';
   const inp = (name, label, ph, mode) => `<label class="fld"><span>${esc(label)}</span><input name="${name}" value="${esc(q[name] || '')}" placeholder="${esc(ph)}" ${mode ? `inputmode="${mode}"` : ''}></label>`;
-  const seasons = m.seasons.map(String);
+  const sel = (name, list, [label, all]) => `<label class="fld"><span>${esc(label)}</span><select name="${name}">${options(list, q[name], all)}</select></label>`;
+  const advanced = ['group', 'session', 'place', 'venue', 'bike', 'model', 'stroke', 'country', 'number', 'round', 'start_min', 'start_max', 'gate_min', 'gate_max', 'weather', 'temp_max', 'age_min', 'age_max', 'holeshot', 'rider', 'min', 'order', 'region', 'class', 'series']
+    .some((k) => q[k] && !(k === 'group' && q[k] === 'rider') && !(k === 'session' && q[k] === 'scored'));
 
   app.innerHTML = `<div class="wrap page">
-    ${pageHead('Stat finder', 'Pick a stat and slice it any way you like. Every combination works, and the address updates so you can share it.')}
-    <form class="finder" id="ff">
+    ${pageHead('Stat finder', 'Ask a question, or pick a stat below.')}
+    <form class="ask" id="ask" role="search">
+      <label class="skip" for="ask-q">Ask a question</label>
+      <input id="ask-q" name="ask" type="search" value="${esc(q.ask || '')}" placeholder="e.g. most laps led in 450 supercross since 2010" autocomplete="off">
+      <button class="button" type="submit">Answer</button>
+    </form>
+    <p class="ask-eg">Try: <a href="#" data-ask="Tomac wins at Anaheim">Tomac wins at Anaheim</a>, <a href="#" data-ask="holeshots by brand in the 2010s">holeshots by brand in the 2010s</a>, <a href="#" data-ask="most 250 motocross wins in a season">most 250 motocross wins in a season</a>.</p>
+    <form class="finder simple" id="ff">
       <div class="finder-row">
         <label class="fld wide"><span>Stat</span><select name="metric">
-          ${Object.entries(metricGroups).map(([g, list]) => `<optgroup label="${esc(g)}">${list.map(([k, v]) =>
-            `<option value="${k}" ${k === metric ? 'selected' : ''} ${v.available ? '' : 'disabled'}>${esc(v.label)}${v.available ? '' : ' (no data yet)'}</option>`).join('')}</optgroup>`).join('')}
+          <optgroup label="Common">${POPULAR.filter((k) => m.metrics[k]).map((k) => opt([k, m.metrics[k]])).join('')}</optgroup>
+          ${Object.entries(groups).map(([g, list]) => `<optgroup label="${esc(g)}">${list.map(opt).join('')}</optgroup>`).join('')}
         </select></label>
-        <label class="fld"><span>Ranked by</span><select name="group">${Object.entries(m.groups).map(([k, l]) => `<option value="${k}" ${k === (q.group || 'rider') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
-        <label class="fld"><span>Races</span><select name="session">${Object.entries(m.sessions).map(([k, l]) => `<option value="${k}" ${k === (q.session || 'scored') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
-      </div>
-      <div class="finder-row">
         ${sel('discipline', m.disciplines.map((d) => ({ value: d.value, label: disc(d.value) })), ['Series', 'All series'])}
-        ${sel('tier', Object.entries(TIER_PLAIN).map(([value, label]) => ({ value, label })), ['Class', '450 and 250'])}
-        ${sel('class', m.classes.map((c) => ({ value: c.value, label: /^\d+$/.test(c.value) ? `${c.value}cc` : c.value })), ['Engine size', 'Any'])}
-        ${sel('region', ['East', 'West', 'Showdown'], ['250SX region', 'Any'])}
-        ${sel('from', seasons, ['From', 'First season'])}
-        ${sel('to', seasons, ['To', 'Latest'])}
+        ${sel('tier', [{ value: 'premier', label: '450 class' }, { value: 'lites', label: '250 class' }], ['Class', 'Both classes'])}
+        <label class="fld"><span>Years</span><select name="years">
+          <option value="">All time</option>
+          ${decades.map((d) => `<option value="d${d}" ${yearsVal === `d${d}` ? 'selected' : ''}>The ${d}s</option>`).join('')}
+          ${m.seasons.map((y) => `<option value="y${y}" ${yearsVal === `y${y}` ? 'selected' : ''}>${y}</option>`).join('')}
+          ${yearsVal === 'custom' ? `<option value="custom" selected>${esc(`${q.from || m.first_season}–${q.to || m.last_season}`)}</option>` : ''}
+        </select></label>
       </div>
-      <details ${['venue', 'bike', 'country', 'number', 'team', 'state', 'start_max', 'start_min', 'age_max', 'age_min', 'round', 'holeshot', 'conditions', 'rider', 'model', 'stroke', 'gate_max', 'gate_min', 'weather', 'temp_max', 'series'].some((k) => q[k]) ? 'open' : ''}>
-        <summary>More filters: track, brand, country, number, starts, age</summary>
+      <details ${advanced ? 'open' : ''}>
+        <summary>More options</summary>
         <div class="finder-row">
-          ${sel('venue', m.venues.map((v) => v.value), ['Track', 'Any'])}
+          <label class="fld"><span>Rank</span><select name="group">${Object.entries(m.groups).map(([k, l]) => `<option value="${k}" ${k === (q.group || 'rider') ? 'selected' : ''}>${esc(k === 'rider' ? 'Riders' : l)}</option>`).join('')}</select></label>
+          <label class="fld"><span>Races</span><select name="session">${Object.entries(m.sessions).map(([k, l]) => `<option value="${k}" ${k === (q.session || 'scored') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+          ${sel('from', m.seasons.map(String), ['From', 'First season'])}
+          ${sel('to', m.seasons.map(String), ['To', 'Latest'])}
+          ${inp('place', 'Track or city', 'e.g. Anaheim')}
+          ${inp('rider', 'Rider', 'e.g. eli-tomac')}
           ${sel('bike', m.bikes.map((b) => b.value), ['Brand', 'Any'])}
-          ${sel('model', (m.models || []).map((c) => c.value), ['Bike model', 'Any'])}
-          ${sel('stroke', [{ value: '2', label: 'Two-strokes' }, { value: '4', label: 'Four-strokes' }], ['Engine', 'Either'])}
           ${sel('country', m.countries.map((c) => c.value), ['Rider country', 'Any'])}
-          ${sel('series', m.series.map((s) => s.value), ['Series name', 'Any'])}
+          ${sel('region', [{ value: 'East', label: 'East' }, { value: 'West', label: 'West' }, { value: 'Showdown', label: 'East/West Showdown' }], ['250SX region', 'Any'])}
+          ${sel('class', m.classes.map((c) => ({ value: c.value, label: /^\d+$/.test(c.value) ? `${c.value}cc` : c.value })), ['Engine size', 'Any'])}
+          ${sel('stroke', [{ value: '2', label: 'Two-strokes' }, { value: '4', label: 'Four-strokes' }], ['Engine', 'Either'])}
+          ${sel('model', (m.models || []).map((c) => c.value), ['Bike model', 'Any'])}
           ${inp('number', 'Race number', 'e.g. 4')}
           ${inp('round', 'Round', 'e.g. 1', 'numeric')}
-          ${inp('start_min', 'Lap-one position, at least', 'e.g. 10', 'numeric')}
           ${inp('start_max', 'Lap-one position, at most', 'e.g. 3', 'numeric')}
+          ${inp('start_min', 'Lap-one position, at least', 'e.g. 10', 'numeric')}
           ${inp('gate_max', 'Gate pick, at most', 'e.g. 5', 'numeric')}
           ${inp('gate_min', 'Gate pick, at least', 'e.g. 15', 'numeric')}
+          <label class="fld"><span>Holeshot</span><select name="holeshot">${options([{ value: '1', label: 'Took the holeshot' }, { value: '0', label: 'Did not' }], q.holeshot, 'Either')}</select></label>
           ${inp('weather', 'Weather mentions', 'e.g. rain')}
           ${inp('temp_max', 'Temperature °F, at most', 'e.g. 45', 'numeric')}
-          ${inp('age_max', 'Age under', 'e.g. 21', 'decimal')}
-          ${inp('age_min', 'Age at least', 'e.g. 30', 'decimal')}
-          <label class="fld"><span>Holeshot</span><select name="holeshot">${options([{ value: '1', label: 'Took the holeshot' }, { value: '0', label: 'Did not' }], q.holeshot, 'Either')}</select></label>
-          ${inp('rider', 'One rider (address name)', 'e.g. ricky-carmichael')}
+          ${inp('min', 'Minimum starts', String(m.metrics[metric]?.minStarts || 1), 'numeric')}
+          <label class="fld"><span>Order</span><select name="order">${options([{ value: 'desc', label: 'Highest first' }, { value: 'asc', label: 'Lowest first' }], q.order, 'Best first')}</select></label>
         </div>
+        <div class="buttons"><button class="button" type="submit">Update</button><a class="button quiet" href="/finder" data-link>Start over</a></div>
       </details>
-      <div class="finder-row">
-        ${inp('min', 'Minimum starts', String(m.metrics[metric]?.minStarts || 1), 'numeric')}
-        <label class="fld"><span>Order</span><select name="order">${options([{ value: 'desc', label: 'Highest first' }, { value: 'asc', label: 'Lowest first' }], q.order, 'Best first')}</select></label>
-        <div class="buttons"><button class="button" type="submit">Find</button><a class="button quiet" href="/finder" data-link>Reset</a></div>
-      </div>
     </form>
-    <div class="chips">${ALL_PRESETS.map(([t, p]) => `<a href="${esc(finderHref(p))}" data-link>${esc(t)}</a>`).join('')}</div>
     <section id="fout" aria-live="polite"><p class="loading">Loading…</p></section></div>`;
 
-  $('#ff').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const fd = new URLSearchParams(new FormData(e.target));
+  // The question box fills in the filters.
+  const ask = async (text) => {
+    if (!text.trim()) return;
+    $('#fout').innerHTML = '<p class="loading">Working it out…</p>';
+    const p = await parseQuestion(text, m);
+    delete p._riderName;
+    go(`/finder?${new URLSearchParams({ ...p, ask: text.trim() })}`);
+  };
+  $('#ask').addEventListener('submit', (e) => { e.preventDefault(); ask($('#ask-q').value); });
+  app.querySelectorAll('[data-ask]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); $('#ask-q').value = a.dataset.ask; ask(a.dataset.ask); }));
+  // The boxes update the answer as soon as they change.
+  const submit = () => {
+    const fd = new URLSearchParams(new FormData($('#ff')));
+    const years = fd.get('years'); fd.delete('years');
+    if (years && years[0] === 'd') { fd.set('from', years.slice(1)); fd.set('to', String(Number(years.slice(1)) + 9)); }
+    else if (years && years[0] === 'y') { fd.set('from', years.slice(1)); fd.set('to', years.slice(1)); }
     for (const [k, v] of [...fd]) if (!v || (k === 'group' && v === 'rider') || (k === 'session' && v === 'scored')) fd.delete(k);
     go(`/finder?${fd}`);
+  };
+  $('#ff').addEventListener('submit', (e) => { e.preventDefault(); submit(); });
+  $('#ff').addEventListener('change', (e) => {
+    if (e.target.name === 'years') { const f = $('#ff'); f.from.value = ''; f.to.value = ''; }
+    if (e.target.name === 'from' || e.target.name === 'to') $('#ff').years.value = e.target.value ? 'custom' : '';
+    if (e.target.tagName === 'SELECT') submit();
   });
-  $('#ff').addEventListener('change', (e) => { if (e.target.tagName === 'SELECT') $('#ff').requestSubmit(); });
 
   if (!m.results) { $('#fout').innerHTML = noData(); return; }
   try {
-    const d = await api('stats', { ...q, limit: 100 });
+    const d = await api('stats', { ...q, ask: undefined, limit: 50 });
     const isRider = ['rider', 'rider_season', 'rider_venue', 'rider_bike', 'rider_race'].includes(q.group || 'rider');
-    const scope = [q.discipline && disc(q.discipline), q.tier && TIER_PLAIN[q.tier], q.from || q.to ? `${q.from || m.first_season}–${q.to || m.last_season}` : `${m.first_season}–${m.last_season}`].filter(Boolean).join(', ');
-    $('#fout').innerHTML = `<div class="sub-h"><h2 class="headline">${esc(d.metric.label)}, by ${esc(d.group.toLowerCase())}</h2><span class="aside">${esc(scope)}${d.min > 1 ? `. At least ${d.min} starts` : ''}.</span></div>
+    const years = q.from || q.to ? (q.from === q.to ? q.from : `${q.from || m.first_season}–${q.to || m.last_season}`) : `${m.first_season}–${m.last_season}`;
+    // Say in words what was counted, so the answer can be checked.
+    const scope = [
+      q.discipline ? disc(q.discipline) : 'All series',
+      q.tier ? TIER_PLAIN[q.tier] : q.class ? `${q.class}cc` : null,
+      q.region ? (q.region === 'Showdown' ? 'East/West Showdown' : q.region) : null,
+      q.session && q.session !== 'scored' ? m.sessions[q.session] : null,
+      q.place ? `at ${q.place}` : null, q.bike ? q.bike : null, q.country ? `riders from ${q.country}` : null,
+      q.rider ? `rider: ${q.rider.replace(/-/g, ' ')}` : null, years,
+    ].filter(Boolean).join(' · ');
+    const top = d.rows[0];
+    $('#fout').innerHTML = `
+      <div class="sub-h"><h2 class="headline">${esc(d.metric.label)}${(q.group || 'rider') === 'rider' ? '' : `, by ${esc(d.group.toLowerCase())}`}</h2></div>
+      <p class="scope">${esc(scope)}${d.min > 1 ? ` · at least ${d.min} starts` : ''}</p>
+      ${top ? `<p class="answer"><span class="number">${fmt(top.value, d.metric.fmt)}</span> <span>${isRider ? riderLink(top.label, top.slug) : top.event_id ? eventLink(top.event_id, top.label) : esc(top.label)}${top.sub ? ` <span class="muted">${esc(top.sub)}</span>` : ''}</span></p>` : ''}
       ${d.rows.length ? `<div class="scroll" tabindex="0" role="region" aria-label="Results"><table><thead><tr><th class="rank">#</th><th>${esc(d.group)}</th><th></th><th class="n">${esc(d.metric.label)}</th><th class="n">Starts</th><th class="n">Wins</th><th class="n">Years</th></tr></thead><tbody>
       ${d.rows.map((r, i) => `<tr><td class="rank">${i + 1}</td>
         <td class="${i === 0 ? 'winner' : ''}">${isRider ? riderLink(r.label, r.slug) : r.event_id ? eventLink(r.event_id, r.label) : esc(r.label)}</td>
         <td>${r.event_id && isRider ? eventLink(r.event_id, r.sub) : esc(r.sub ?? '')}</td>
         <td class="n val">${fmt(r.value, d.metric.fmt)}</td><td class="n">${n(r.starts)}</td><td class="n">${n(r.wins)}</td>
         <td class="n">${r.first === r.last ? r.first : `${r.first}–${r.last}`}</td></tr>`).join('')}</tbody></table></div>`
-        : empty('Nothing matches those filters. Try widening them.')}`;
+        : empty('Nothing matches. Try fewer filters, or ask the question a different way.')}`;
   } catch (err) { $('#fout').innerHTML = empty(esc(err.message)); }
 }
 
@@ -773,6 +1005,7 @@ function storyText(st) {
     const total = st.brands.reduce((s2, b) => s2 + b.wins, 0);
     out.push(st.brands.length === 1 ? `Every win went to ${esc(st.brand.bike)}.` : `${esc(st.brand.bike)} won ${st.brand.wins} of ${total}${st.brands.length > 2 ? `, with ${st.brands.length} brands reaching the top step` : ''}.`);
   }
+  if (st.showdown) out.push(`${R(st.showdown)} won the East/West Showdown${st.showdown.event ? ` at ${esc(st.showdown.event)}` : ''}.`);
   if (st.laps_led) out.push(`${R(st.laps_led)} led the most laps (${st.laps_led.laps}).`);
   if (st.holeshots) out.push(`Most holeshots: ${R(st.holeshots)} (${st.holeshots.n}).`);
   return out.join(' ');
@@ -905,9 +1138,9 @@ function notFound() {
   setMeta('Page not found');
   app.innerHTML = `<div class="wrap page">
     ${pageHead('Page not found', 'That address does not match a rider, race or page. Try a search.')}
-    ${searchForm('nf', 'Search a rider by name or number', true)}
+    ${searchForm('nf', 'Search a rider, race, track or year', true)}
     <div class="buttons section"><a class="button" href="/results" data-link>See all results</a><a class="button quiet" href="/" data-link>Go to the home page</a></div></div>`;
-  wireSearch('nf');
+  wireLookup('nf');
 }
 
 // ---------- router ----------

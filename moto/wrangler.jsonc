@@ -10,6 +10,8 @@
   "d1_databases": [
     { "binding": "DB", "database_name": "moto-stats", "database_id": "0263f471-8dc1-4da5-b84b-cb1aec276a64" }
   ],
+  // Pictures uploaded for articles, served from /media/.
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "moto-index-media" }],
   "routes": [{ "pattern": "moto.wordswithwinston.com", "custom_domain": true }],
   "observability": { "enabled": true }
 }

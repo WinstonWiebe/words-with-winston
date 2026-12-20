@@ -1,4 +1,5 @@
 import STATIC from './static.js';
+import { admin, articlesApi, articleMeta, media } from './articles.js';
 
 // moto.wordswithwinston.com: a public, read-only stats API over the D1 database
 // that scraper/ fills. Static pages in /public; every /api/* request comes here.
@@ -711,7 +712,7 @@ async function route(request, env) {
 const SECURITY = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; font-src 'self'; style-src 'self'; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; font-src 'self'; style-src 'self'; connect-src 'self'; manifest-src 'self'; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
 };
 
 // ---------- pages ----------
@@ -742,6 +743,12 @@ async function pageMeta(db, path) {
   if (path === '/finder') return { title: T('Stat finder'), desc: 'Rank riders, brands, tracks and seasons by any stat: wins, podiums, laps led, holeshots, gate picks and more.' };
   if (path === '/records') return { title: T('Records'), desc: 'Streaks, droughts, the youngest and oldest winners, the closest finishes and the strangest records in motocross and supercross.' };
   if (path === '/compare') return { title: T('Head to head'), desc: 'Put two riders side by side: career numbers and every race they both finished.' };
+  if (path === '/articles') return { title: T('Articles'), desc: 'Stories, features and number-crunching on motocross and supercross from The Moto Index.' };
+  if ((m = path.match(/^\/articles\/([\w-]+)$/))) {
+    const a = await articleMeta(db, m[1]).catch(() => null);
+    if (!a) return null;
+    return { title: T(a.title), desc: a.summary || DEFAULT_DESC, image: a.cover_key ? `/media/${a.cover_key}` : null, type: 'article' };
+  }
   if (path === '/about') return { title: T('About'), desc: 'Where the numbers on The Moto Index come from, how they are counted and how to report an error.' };
   if ((m = path.match(/^\/([a-z-]+)$/)) && PATH_DISC[m[1]]) {
     const d = DISC_NAME[PATH_DISC[m[1]]];
@@ -780,8 +787,11 @@ async function legacy(db, path) {
 }
 
 async function page(url, env) {
+  if (url.pathname === '/admin' || url.pathname === '/admin/') {
+    return new Response(STATIC['/admin.html'].body, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex', ...SECURITY } });
+  }
   const f = STATIC[url.pathname];
-  if (f && url.pathname !== '/index.html') {
+  if (f && url.pathname !== '/index.html' && url.pathname !== '/admin.html') {
     return new Response(file(f), { headers: { 'Content-Type': f.type, 'Cache-Control': f.b64 ? 'public, max-age=86400' : 'public, max-age=300', ...SECURITY } });
   }
   const path = url.pathname.replace(/\/+$/, '') || '/';
@@ -795,6 +805,8 @@ async function page(url, env) {
     .replaceAll('%TITLE%', escHtml(meta.title))
     .replaceAll('%DESC%', escHtml(meta.desc))
     .replaceAll('%URL%', escHtml(canonical))
+    .replaceAll('%IMAGE%', escHtml(new URL(meta.image || '/icons/share-image.png', url).toString()))
+    .replaceAll('%TYPE%', meta.type || 'website')
     .replaceAll('%ORIGIN%', escHtml(url.origin));
   return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', ...SECURITY } });
 }
@@ -814,6 +826,14 @@ async function report(request, env) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    try {
+      if (url.pathname.startsWith('/media/')) return await media(request, env, decodeURIComponent(url.pathname.slice(7)));
+      if (url.pathname.startsWith('/api/admin/')) return await admin(request, env);
+      if (url.pathname === '/api/articles' || url.pathname.startsWith('/api/article/')) return await articlesApi(request, env);
+    } catch (err) {
+      console.error(err);
+      return json({ error: 'Something went wrong' }, 500, 0);
+    }
     if (!url.pathname.startsWith('/api/')) return page(url, env);
     if (url.pathname === '/api/report') {
       if (request.method !== 'POST') return json({ error: 'Use POST' }, 405, 0);

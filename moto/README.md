@@ -48,3 +48,17 @@ Both crawlers wait between requests and cache every page, so re-runs only fetch 
   class (the 125s before 2006), and *250 (500cc era)* is the middle outdoor class before 1994.
 - Laps led, holeshots, gate picks, lap times and margins exist only where the timing archive does
   (2013 on); stats without data are hidden.
+
+## Articles and the writer desk
+
+Writers log in at `/admin` to write, add pictures (stored in the R2 bucket `moto-index-media`,
+served from `/media/`), embed YouTube videos and publish. Published articles appear at `/articles`,
+and the newest leads the home page.
+
+Make a one-time link to create a login, or to reset a password (links expire after 7 days):
+
+    node scripts/admin-code.js            # new login
+    node scripts/admin-code.js winston    # new password for the login "winston"
+
+Article tables (`articles`, `writers`, `media` …) are created by the Worker and are never touched
+by data loads.

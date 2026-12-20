@@ -1,4 +1,5 @@
 // The Moto Index front end: a small router and one render function per page.
+import { renderArticle, readingTime, TOPICS } from './article.js';
 const $ = (sel, el = document) => el.querySelector(sel);
 const app = $('#app');
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -264,22 +265,46 @@ const presetList = (list) => `<table class="list-links"><tbody>${list.map(([t, p
 
 // ---------- home ----------
 async function home() {
-  const m = await meta();
+  const [m, news] = await Promise.all([meta(), api('articles', { limit: 7 }).catch(() => ({ articles: [] }))]);
   setMeta(SITE);
+  const [lead, ...rest] = news.articles;
+  const searchBlock = searchForm('q', 'Search a rider, race, track or year');
   app.innerHTML = `
-    <section class="feature dark">
+    ${lead ? `<section class="feature dark lead-story">
+      <div class="wrap">
+        <div class="feature-text">
+          <p class="label">${esc(TOPICS[lead.topic] || 'News')} · ${esc(storyDate(lead.published_at))}</p>
+          <h1 class="headline"><a href="/articles/${esc(lead.slug)}" data-link>${esc(lead.title)}</a></h1>
+          ${lead.summary ? `<p class="feature-intro">${esc(lead.summary)}</p>` : ''}
+          <a class="button" href="/articles/${esc(lead.slug)}" data-link>Read the story</a>
+        </div>
+        ${lead.cover_key ? `<a class="lead-cover" href="/articles/${esc(lead.slug)}" data-link tabindex="-1" aria-hidden="true"><img src="/media/${esc(lead.cover_key)}" alt="" width="640" height="400"></a>`
+          : '<div class="feature-mark"><img src="/logo/mark-white.svg" alt="" width="300" height="224"></div>'}
+      </div>
+    </section>
+    <section class="lookup-band">
+      <div class="wrap">
+        <h2 class="headline">Look it up.</h2>
+        <p>Every motocross and supercross result, ${m.first_season || 1972} to now. Search any rider, race, track or season, or ask a question like “most laps led in 2010”.</p>
+        ${searchBlock}
+      </div>
+    </section>` : `<section class="feature dark">
       <div class="wrap">
         <div class="feature-text">
           <p class="label">Look it up.</p>
           <h1 class="headline">Every motocross and supercross result, ${m.first_season || 1972} to now.</h1>
           <p class="feature-intro">Look up any rider, race, track or season, or ask a question like “most laps led in 2010”.</p>
-          ${searchForm('q', 'Search a rider, race, track or year')}
+          ${searchBlock}
         </div>
         <div class="feature-mark"><img src="/logo/mark-white.svg" alt="" width="300" height="224"></div>
       </div>
-    </section>
+    </section>`}
     <div class="wrap page">
-      ${m.results ? `<div class="totals">
+      ${rest.length ? `<section class="section">
+        <div class="section-head"><h2 class="headline">Latest stories</h2><a href="/articles" data-link>All articles</a></div>
+        <div class="cards">${rest.slice(0, 6).map((a) => articleCard(a)).join('')}</div>
+      </section>` : ''}
+      ${m.results ? `<div class="totals section">
         <div class="stat">${big(n(m.riders))}<span class="l">riders</span></div>
         <div class="stat">${big(n(m.events))}<span class="l">events</span></div>
         <div class="stat">${big(n(m.results))}<span class="l">results</span></div>
@@ -1143,6 +1168,57 @@ function notFound() {
   wireLookup('nf');
 }
 
+// ---------- articles ----------
+const TOPIC_CLASS = { sx: '', mx: 'mx', news: 'pts', stats: 'pts' };
+function storyDate(d) {
+  if (!d) return '';
+  return new Date(`${d.replace(' ', 'T')}Z`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+}
+const articleCard = (a) => `<article class="card topic ${TOPIC_CLASS[a.topic] ?? 'pts'}">
+    ${a.cover_key ? `<a href="/articles/${esc(a.slug)}" data-link tabindex="-1" aria-hidden="true" class="card-img"><img src="/media/${esc(a.cover_key)}" alt="" loading="lazy" width="480" height="300"></a>` : ''}
+    <p class="label">${esc(TOPICS[a.topic] || 'News')} · ${esc(storyDate(a.published_at))}</p>
+    <h3 class="headline"><a href="/articles/${esc(a.slug)}" data-link>${esc(a.title)}</a></h3>
+    ${a.summary ? `<p>${esc(a.summary)}</p>` : ''}
+  </article>`;
+
+async function articlesPage(params) {
+  const topic = TOPICS[params.get('topic')] ? params.get('topic') : '';
+  const page = Math.max(parseInt(params.get('page'), 10) || 1, 1);
+  setMeta(topic ? `${TOPICS[topic]} articles` : 'Articles', 'Stories, features and number-crunching on motocross and supercross from The Moto Index.');
+  const d = await api('articles', { topic, limit: 12, offset: (page - 1) * 12 });
+  const href = (t, pg) => `/articles${t || pg > 1 ? `?${new URLSearchParams({ ...(t ? { topic: t } : {}), ...(pg > 1 ? { page: pg } : {}) })}` : ''}`;
+  app.innerHTML = `<div class="wrap page">
+    ${pageHead('Articles', 'Stories, features and number-crunching from The Moto Index.')}
+    <nav class="chips section" aria-label="Topics">
+      <a href="/articles" data-link ${topic ? '' : 'aria-current="true"'}>All</a>
+      ${Object.entries(TOPICS).map(([k, l]) => `<a href="${href(k, 1)}" data-link ${k === topic ? 'aria-current="true"' : ''}>${esc(l)}</a>`).join('')}
+    </nav>
+    ${d.articles.length ? `<div class="cards">${d.articles.map((a) => articleCard(a)).join('')}</div>` : empty(topic ? 'No articles on this topic yet.' : 'No articles yet. Check back soon.')}
+    ${page > 1 || d.more ? `<div class="buttons section">
+      ${page > 1 ? `<a class="button quiet" href="${href(topic, page - 1)}" data-link>Newer</a>` : ''}
+      ${d.more ? `<a class="button" href="${href(topic, page + 1)}" data-link>Older articles</a>` : ''}</div>` : ''}
+  </div>`;
+}
+
+async function articlePage(slug) {
+  const d = await api(`article/${encodeURIComponent(slug)}`);
+  const a = d.article;
+  setMeta(a.title, a.summary);
+  app.innerHTML = `<article class="story">
+    <header class="wrap story-head">
+      <p class="label"><a href="/articles?topic=${esc(a.topic)}" data-link>${esc(TOPICS[a.topic] || 'News')}</a></p>
+      <h1 class="headline">${esc(a.title)}</h1>
+      ${a.summary ? `<p class="lede">${esc(a.summary)}</p>` : ''}
+      <p class="byline">${a.author ? `By ${esc(a.author)} · ` : ''}<time datetime="${esc(a.published_at.replace(' ', 'T'))}Z">${esc(storyDate(a.published_at))}</time> · ${readingTime(a.body)} min read</p>
+    </header>
+    ${a.cover_key ? `<figure class="wrap story-cover"><img src="/media/${esc(a.cover_key)}" alt="${esc(a.cover_alt || '')}"></figure>` : ''}
+    <div class="wrap"><div class="prose story-body">${renderArticle(a.body)}</div></div>
+  </article>
+  ${d.more.length ? `<div class="wrap page"><section>
+    <div class="section-head"><h2 class="headline">More stories</h2><a href="/articles" data-link>All articles</a></div>
+    <div class="cards">${d.more.map((x) => articleCard(x)).join('')}</div></section></div>` : '<div class="page"></div>'}`;
+}
+
 // ---------- router ----------
 const ROUTES = [
   [/^\/$/, () => home()],
@@ -1154,10 +1230,12 @@ const ROUTES = [
   [/^\/results\/(\d+)(?:-[\w-]*)?$/, (m) => eventPage(m[1])],
   [/^\/compare$/, (m, p) => comparePage(p)],
   [/^\/about$/, () => aboutPage()],
+  [/^\/articles$/, (m, p) => articlesPage(p)],
+  [/^\/articles\/([\w-]+)$/, (m) => articlePage(m[1])],
   [/^\/([a-z-]+)$/, (m) => (PATH_DISC[m[1]] ? seriesPage(PATH_DISC[m[1]]) : notFound())],
   [/^\/([a-z-]+)\/(\d{4})$/, (m) => (PATH_DISC[m[1]] ? seasonPage(PATH_DISC[m[1]], +m[2]) : notFound())],
 ];
-const SECTION = [['/supercross', /^\/supercross/], ['/motocross', /^\/motocross/], ['/riders', /^\/riders/], ['/results', /^\/(results|supermotocross|womens-motocross)/],
+const SECTION = [['/articles', /^\/articles/], ['/supercross', /^\/supercross/], ['/motocross', /^\/motocross/], ['/riders', /^\/riders/], ['/results', /^\/(results|supermotocross|womens-motocross)/],
   ['/finder', /^\/finder/], ['/records', /^\/records/], ['/compare', /^\/compare/]];
 async function render() {
   const pathname = location.pathname.replace(/\/+$/, '') || '/';
